@@ -11,6 +11,11 @@ import gpxpy.gpx
 import networkx as nx
 import numpy as np
 import osmnx as ox
+import shapely
+import shapely.prepared
+from pyproj import Transformer
+from shapely.geometry import Point
+from shapely.ops import unary_union
 
 import make_map
 
@@ -27,8 +32,37 @@ os.makedirs(make_map.CACHE_DIR, exist_ok=True)
 xml = os.path.join(make_map.CACHE_DIR, "sample_route_streets.osm")
 if not os.path.exists(xml):
     make_map._fetch_osm_api_xml(BBOX, xml)
-G = ox.graph_from_xml(xml, simplify=False, retain_all=True)
-G = G.to_undirected()
+G = ox.graph_from_xml(xml, simplify=False, retain_all=True).to_undirected()
+
+# Keep only ways a runner can use. The raw OSM graph also contains ferry and boat lines
+# (e.g. the Alster cruise "Alsterkreuzfahrt"), shorelines and piers: a shortest path over
+# those cuts straight across the water.
+RUNNABLE = {"primary", "secondary", "tertiary", "unclassified", "residential", "living_street",
+            "pedestrian", "footway", "path", "cycleway", "service", "track",
+            "primary_link", "secondary_link", "tertiary_link"}
+to_utm = Transformer.from_crs(4326, 32632, always_xy=True)
+water = ox.features_from_xml(xml, tags={"natural": "water", "waterway": ["riverbank", "dock"]})
+water = unary_union([g for g in water.to_crs(32632).geometry
+                     if g.geom_type in ("Polygon", "MultiPolygon")]).buffer(-3)
+water = shapely.prepared.prep(water)
+
+
+def first(v):
+    return v[0] if isinstance(v, list) else v
+
+
+drop = []
+for u, v, k, d in G.edges(keys=True, data=True):
+    hw = first(d.get("highway"))
+    if hw not in RUNNABLE or d.get("route") == "ferry" or first(d.get("man_made")) == "pier":
+        drop.append((u, v, k))
+        continue
+    if first(d.get("bridge")) in (None, "no"):
+        mx = (G.nodes[u]["x"] + G.nodes[v]["x"]) / 2
+        my = (G.nodes[u]["y"] + G.nodes[v]["y"]) / 2
+        if water.contains(Point(*to_utm.transform(mx, my))):   # not a bridge, but on water
+            drop.append((u, v, k))
+G.remove_edges_from(drop)
 G = G.subgraph(max(nx.connected_components(G), key=len)).copy()
 ids = list(G.nodes)
 xy = np.array([(G.nodes[n]["x"], G.nodes[n]["y"]) for n in ids])

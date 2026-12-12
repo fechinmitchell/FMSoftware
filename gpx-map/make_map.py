@@ -43,6 +43,7 @@ BLD_HEIGHT_STEP_MM = 0.2      # quantise building heights (fewer distinct meshes
 BLD_CLOSE_MM = 0.35           # merge buildings closer than 2x this into solid blocks
 ROUTE_ABOVE_BLD_MM = 1.2      # route top = tallest building top + this
 ROUTE_W_MM = 2.0
+ROUTE_MAX_WATER_M = 150.0     # warn if the track crosses water for longer than this (bridges)
 MARKER_R_MM = 2.6             # start/finish disc radius
 TEXT_H_MM = 0.6
 
@@ -496,6 +497,26 @@ def text_polygons(label, frame):
     return clean(g, min_feat=MIN_FEATURE_MM)
 
 
+def check_route_on_land(route_m, osm, max_bridge_m=ROUTE_MAX_WATER_M):
+    """Report where the GPX track runs over OSM water. Short stretches are bridges; anything
+    longer usually means a bad GPX (GPS drift, a ferry leg, a drawn route)."""
+    w = _to_utm(osm["water"])
+    wp = [g for g in w.geometry if g.geom_type in ("Polygon", "MultiPolygon")]
+    if not wp:
+        return
+    water = unary_union(wp).buffer(-3)                     # ignore shoreline jitter
+    over = route_m.intersection(water)
+    parts = [g for g in getattr(over, "geoms", [over]) if g.length > 1]
+    long_ = [g for g in parts if g.length > max_bridge_m]
+    log(f"Route over water: {over.length:.0f} m of {route_m.length:.0f} m in {len(parts)} stretches "
+        f"(longest {max((g.length for g in parts), default=0):.0f} m)")
+    to_ll = Transformer.from_crs(UTM_EPSG, 4326, always_xy=True)
+    for g in long_:
+        lon, lat = to_ll.transform(*g.coords[0])
+        log(f"  WARNING: {g.length:.0f} m over water starting near {lat:.5f}, {lon:.5f} - "
+            f"longer than a bridge, check the GPX")
+
+
 # -----------------------------------------------------------------------------
 # 5. 3D: extrude + boolean with manifold3d
 # -----------------------------------------------------------------------------
@@ -770,6 +791,7 @@ def main():
     log("bbox (W,S,E,N): " + ", ".join(f"{v:.5f}" for v in frame.bbox_ll))
     osm = fetch_osm(frame.bbox_ll)
     L = build_layers(frame, route, osm)
+    check_route_on_land(route, osm)
     S, info = build_solids(L, frame)
 
     if NO_AMS:
