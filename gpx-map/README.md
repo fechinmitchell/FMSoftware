@@ -103,6 +103,25 @@ In Bambu Studio, slice, drag the layer slider to that layer, right-click **+** a
 (or "Change filament"). Print in grey, and swap to red when the printer pauses. The preview for this mode shows the
 result of that one swap.
 
+## City map with a click-in route
+
+```bash
+.venv/bin/python make_map.py --click-route --no-ams --out-dir out_click_single   # map in one filament
+.venv/bin/python make_map.py --click-route --out-dir out_click                   # map in AMS colours
+```
+
+The route becomes a separate insert. A groove with a flat floor at `CITY_GROOVE_FLOOR_MM` (1.2 mm) is cut through the base
+and the water, `INSERT_CLEARANCE_MM` (0.15 mm) wider than the insert on each side. Roads, parks and buildings stay clear
+of it. The insert is 2 mm wide and 6 mm tall, with a flat bottom. When pressed in, it stands 1.2 mm above the tallest
+building.
+
+- `--no-ams`: `stl/body.stl` is the whole map plus label as one body (one filament), and `stl/route_insert.stl` is the
+  route. No filament-change pause is needed.
+- Without `--no-ams`: `<name>_click.3mf` holds the map parts for AMS colours, and the insert is in its own
+  `<name>_route_insert.3mf`.
+- `*_assembled_view_only.3mf` shows both together. Don't print it: the insert would fuse into the groove.
+- `fit_test.3mf`: print it first to check the clearance (see the terrain section below).
+
 ## Terrain mode (relief + snap-in route)
 
 ```bash

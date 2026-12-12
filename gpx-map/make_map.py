@@ -56,6 +56,8 @@ ROAD_WIDTH_MM = {             # by highway class (min 0.6)
 ROAD_MIN_MM = 0.6
 
 NO_AMS = False                # True: merge everything except route+text into one body
+CLICK_ROUTE = False           # True: route is a separate insert that clicks into a groove
+CITY_GROOVE_FLOOR_MM = 1.2    # city mode: flat floor of the route groove (insert prints on it)
 
 # --- terrain mode (--mode terrain): elevation relief + separate snap-in route insert ---------
 MODE = "city"                 # "city" (OSM buildings/roads) or "terrain" (elevation relief)
@@ -426,7 +428,8 @@ def build_layers(frame, route_m, osm):
 
     # route ----------------------------------------------------------------------------
     L["route"], L["route_line"] = route_polygon(frame, route_m)
-    keep_out = L["route"].buffer(0.05)     # tiny gap so parts never share faces
+    # tiny gap so parts never share faces (plus the insert clearance in click-route mode)
+    keep_out = L["route"].buffer((INSERT_CLEARANCE_MM if CLICK_ROUTE else 0.0) + 0.05)
 
     # water ------------------------------------------------------------------------------
     w = _to_utm(osm["water"])
@@ -612,7 +615,8 @@ def build_solids(L, frame):
     # sideways, sink 0.05 mm into the ground) - overlapping volumes union cleanly, touching
     # ones would leave slits and non-manifold edges.
     grow, sink = (0.06, 0.05) if NO_AMS else (0.0, 0.0)
-    inner = frame.map_area.buffer(-0.3).difference(L["route"].buffer(0.01))
+    groove = L["route"].buffer(INSERT_CLEARANCE_MM, quad_segs=8) if CLICK_ROUTE else L["route"]
+    inner = frame.map_area.buffer(-0.3).difference(groove.buffer(0.01))
 
     def g2(g):
         return g.buffer(grow, join_style="mitre").intersection(inner) if grow and not g.is_empty else g
@@ -638,13 +642,24 @@ def build_solids(L, frame):
     S["buildings"] = union([raised(g, h) for h, g in L["buildings"].items()])
     max_bld = max(L["buildings"], default=0.0)
     route_top = top + max(max_bld, ROAD_H_MM, PARK_H_MM) + ROUTE_ABOVE_BLD_MM
-    S["route"] = raised(L["route"], route_top - top, fuse=False)
     text_top = top + TEXT_H_MM
-    if NO_AMS:
-        # lettering grows up to the colour-change height so its face shows the route colour
-        text_top = route_top
-    S["text"] = slab(L["text"], top, text_top)
-    info = {"route_top": route_top, "max_bld": max_bld, "colour_change_z": top + max_bld}
+    if CLICK_ROUTE:
+        # groove with a flat floor through base and water; the route is a separate insert
+        floor = CITY_GROOVE_FLOOR_MM
+        cut = slab(groove, floor, 100)
+        S["base"] = S["base"] - cut
+        if "water" in S:
+            S["water"] = S["water"] - cut
+        S["route_insert"] = slab(L["route"], floor, route_top)
+        S["text"] = slab(L["text"], top - sink, text_top)
+    else:
+        S["route"] = raised(L["route"], route_top - top, fuse=False)
+        if NO_AMS:
+            # lettering grows up to the colour-change height so its face shows the route colour
+            text_top = route_top
+        S["text"] = slab(L["text"], top, text_top)
+    info = {"route_top": route_top, "max_bld": max_bld, "colour_change_z": top + max_bld,
+            "groove_floor": CITY_GROOVE_FLOOR_MM if CLICK_ROUTE else None}
     return S, info
 
 
@@ -794,14 +809,22 @@ def render(meshes, view, size, z_split=None):
     return img.reshape(H, W, 3)
 
 
-def make_preview(path, meshes, title, z_split=None):
+def make_preview(path, meshes, title, z_split=None, lift=0.0):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    top = render(meshes, "top", (1400, 1400), z_split)
-    ang = render(meshes, "angled", (1400, 1400), z_split)
-    fig, ax = plt.subplots(1, 2, figsize=(20, 10.4), dpi=100)
-    for a, im, t in zip(ax, (top, ang), ("top-down", "angled")):
+    views = [("top-down", render(meshes, "top", (1400, 1400), z_split)),
+             ("angled", render(meshes, "angled", (1400, 1400), z_split))]
+    if lift:
+        moved = []
+        for n_, m_ in meshes:
+            if n_ == "route_insert":
+                m_ = m_.copy()
+                m_.apply_translation((0, 0, lift))
+            moved.append((n_, m_))
+        views.append(("route insert lifted out", render(moved, "angled", (1400, 1400), z_split)))
+    fig, ax = plt.subplots(1, len(views), figsize=(10 * len(views), 10.4), dpi=100)
+    for a, (t, im) in zip(ax, views):
         a.imshow(np.clip(im, 0, 1))
         a.set_title(t, color="w")
         a.axis("off")
@@ -1111,7 +1134,7 @@ def run_terrain(route, frame, t0):
 # main
 # -----------------------------------------------------------------------------
 def main():
-    global GPX_FILE, OUT_NAME, LABEL, NO_AMS, OUT_DIR, MODE
+    global GPX_FILE, OUT_NAME, LABEL, NO_AMS, OUT_DIR, MODE, CLICK_ROUTE
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--gpx", default=GPX_FILE)
     ap.add_argument("--out", default=OUT_NAME, help="output base name")
@@ -1119,7 +1142,10 @@ def main():
     ap.add_argument("--label", default=LABEL)
     ap.add_argument("--no-ams", action="store_true", default=NO_AMS)
     ap.add_argument("--mode", choices=["city", "terrain"], default=MODE)
+    ap.add_argument("--click-route", action="store_true", default=CLICK_ROUTE,
+                    help="city mode: route as a separate insert that clicks into a groove")
     a = ap.parse_args()
+    CLICK_ROUTE = a.click_route
     GPX_FILE, OUT_NAME, LABEL, NO_AMS, OUT_DIR, MODE = (a.gpx, a.out, a.label, a.no_ams,
                                                        a.out_dir, a.mode)
 
@@ -1136,7 +1162,10 @@ def main():
     check_route_on_land(route, osm)
     S, info = build_solids(L, frame)
 
-    if NO_AMS:
+    if NO_AMS and CLICK_ROUTE:
+        S = {"body": union([S[k] for k in ("base", "parks", "roads", "buildings", "text")]),
+             "route_insert": S["route_insert"]}
+    elif NO_AMS:
         S = {"body": union([S[k] for k in ("base", "parks", "roads", "buildings")]),
              "route": S["route"], "text": S["text"]}
 
@@ -1183,15 +1212,33 @@ def main():
 
     os.makedirs(os.path.join(OUT_DIR, "stl"), exist_ok=True)
     plate = (256 - frame.tile_w) / 2, (256 - frame.tile_h) / 2
-    p3mf = os.path.join(OUT_DIR, f"{OUT_NAME}{'_no_ams' if NO_AMS else ''}.3mf")
-    write_3mf(p3mf, meshes, plate)
+    suffix = ("_no_ams" if NO_AMS else "") + ("_click" if CLICK_ROUTE else "")
+    p3mf = os.path.join(OUT_DIR, f"{OUT_NAME}{suffix}.3mf")
+    map_meshes = [(n_, t_) for n_, t_ in meshes if n_ != "route_insert"]
+    write_3mf(p3mf, map_meshes, plate)
+    extra = []
     for name, tm in meshes:
+        if name == "route_insert":
+            tm = tm.copy()
+            tm.apply_translation((0, 0, -info["groove_floor"]))     # print flat on its floor
+            pins = os.path.join(OUT_DIR, f"{OUT_NAME}_route_insert.3mf")
+            write_3mf(pins, [("route_insert", tm)], plate)
+            pasm = os.path.join(OUT_DIR, f"{OUT_NAME}{suffix}_assembled_view_only.3mf")
+            write_3mf(pasm, meshes, plate)
+            fit = {k: to_trimesh(v) for k, v in build_fit_test().items()}
+            write_3mf(os.path.join(OUT_DIR, "fit_test.3mf"), list(fit.items()), (100, 100))
+            for k, v in fit.items():
+                v.export(os.path.join(OUT_DIR, "stl", f"{k}.stl"))
+            extra = [pins, pasm, os.path.join(OUT_DIR, "fit_test.3mf")]
         tm.export(os.path.join(OUT_DIR, "stl", f"{name}.stl"))
-    log(f"\nWrote {p3mf} and {len(meshes)} STLs in {OUT_DIR}/stl/")
+    log(f"\nWrote {p3mf}{''.join(', ' + os.path.basename(e) for e in extra)} and "
+        f"{len(meshes)} STLs in {OUT_DIR}/stl/")
     # re-read what was written (this is what the slicer will see)
     import trimesh
     sc = trimesh.load(p3mf)
-    re_ok = all(g.is_watertight for g in sc.geometry.values()) and len(sc.geometry) == len(meshes)
+    re_ok = all(g.is_watertight for g in sc.geometry.values()) and len(sc.geometry) == len(map_meshes)
+    for e in extra:
+        re_ok &= all(g.is_watertight for g in trimesh.load(e).geometry.values())
     for name, _ in meshes:
         re_ok &= trimesh.load(os.path.join(OUT_DIR, "stl", f"{name}.stl")).is_watertight
     log(f"Re-loaded 3MF ({len(sc.geometry)} objects: {', '.join(sc.geometry)}) and STLs: "
@@ -1204,16 +1251,27 @@ def main():
     z_bottom = FIRST_LAYER_MM + (n - 2) * LAYER_MM
     z_top = FIRST_LAYER_MM + (n - 1) * LAYER_MM
     log(f"\nRoute top: {info['route_top']:.2f} mm; tallest building top: {cz:.2f} mm")
-    log(f"Above Z = {cz:.2f} mm only the route{' and text' if NO_AMS else ''} {'remain' if NO_AMS else 'remains'}. "
-        f"With a {FIRST_LAYER_MM} mm first layer and {LAYER_MM} mm layers that is layer {n} "
-        f"(Z {z_bottom:.2f} -> {z_top:.2f} mm; the slider shows {z_top:.2f}). "
-        f"Add the filament-change pause on layer {n}.")
+    if CLICK_ROUTE:
+        log(f"Click-in route: groove floor Z {info['groove_floor']:.2f} mm, clearance "
+            f"{INSERT_CLEARANCE_MM} mm per side; insert is {info['route_top'] - info['groove_floor']:.2f} mm "
+            f"tall and stands {info['route_top'] - cz:.2f} mm above the tallest building. "
+            f"No filament change needed: print the map, then the insert in the route colour.")
+    else:
+        log(f"Above Z = {cz:.2f} mm only the route{' and text' if NO_AMS else ''} "
+            f"{'remain' if NO_AMS else 'remains'}. "
+            f"With a {FIRST_LAYER_MM} mm first layer and {LAYER_MM} mm layers that is layer {n} "
+            f"(Z {z_bottom:.2f} -> {z_top:.2f} mm; the slider shows {z_top:.2f}). "
+            f"Add the filament-change pause on layer {n}.")
 
     pv = os.path.join(OUT_DIR, "preview.png")
     title = f"{LABEL}   ({frame.tile_w:.0f} x {frame.tile_h:.0f} mm)"
-    if NO_AMS:
+    if CLICK_ROUTE:
+        title += "   click-in route" + ("   (map in one filament)" if NO_AMS else "")
+    elif NO_AMS:
         title += f"   NO_AMS: base filament, pause at layer {n} -> route filament"
-    make_preview(pv, meshes, title, z_split=(n - 1.5) * LAYER_MM + FIRST_LAYER_MM if NO_AMS else None)
+    make_preview(pv, meshes, title, z_split=(n - 1.5) * LAYER_MM + FIRST_LAYER_MM
+                 if NO_AMS and not CLICK_ROUTE else None,
+                 lift=14.0 if CLICK_ROUTE else 0.0)
     log(f"Wrote {pv}   [{time.time()-t0:.0f} s]")
     with open(os.path.join(OUT_DIR, "info.json"), "w") as f:
         json.dump({"tile_mm": [frame.tile_w, frame.tile_h], "scale_mm_per_m": frame.scale,
