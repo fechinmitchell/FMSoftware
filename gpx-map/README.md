@@ -103,9 +103,55 @@ In Bambu Studio, slice, drag the layer slider to that layer, right-click **+** a
 (or "Change filament"). Print in grey, and swap to red when the printer pauses. The preview for this mode shows the
 result of that one swap.
 
+## Terrain mode (relief + snap-in route)
+
+```bash
+.venv/bin/python make_map.py --mode terrain --out-dir out_terrain
+```
+
+This builds an elevation relief map in the style of the topographic prints: one plate with the landscape, plus the route as a **separate
+insert that presses into a groove**.
+
+- Elevation comes from the public AWS Terrain Tiles (Terrarium PNGs, no key needed). The tiles are cached in `cache/dem/`.
+  The relief is smoothed and exaggerated so the lowest to highest land spans `TERRAIN_RELIEF_MM` (6 mm). The run
+  prints the resulting vertical exaggeration; Hamburg is flat, so it comes out at roughly 4–6x. Set `TERRAIN_EXAGGERATION` to fix it
+  yourself instead.
+- Lakes and rivers from OSM are flattened and dropped `TERRAIN_WATER_DROP_MM` below their shore. That makes the Alster
+  and the Elbe read clearly without a second colour.
+- The groove has a **flat floor** (`GROOVE_FLOOR_MM`, at least `GROOVE_MIN_DEPTH_MM` deep everywhere). The insert therefore
+  has a flat bottom and prints flat on the bed with no supports. Its top follows the terrain and stands
+  `INSERT_RAISE_MM` (1.2 mm) above it.
+- Fit: the groove is `INSERT_CLEARANCE_MM` (0.15 mm) wider than the insert on each side. That is a friction fit for PLA:
+  the many bends of the route hold it in. Print `fit_test.3mf` first. It has three grooves (one, two and three dots =
+  0.10, 0.15 and 0.20 mm) and one bar. If the 0.15 mm groove isn't snug, set `INSERT_CLEARANCE_MM` to the one that is, and rerun.
+- The label is engraved into the band, so the plate is a single filament.
+
+Outputs in `out_terrain/`:
+
+| file | what |
+|---|---|
+| `*_terrain_plate.3mf` | the relief plate with groove and engraved label: print in white or grey |
+| `*_route_insert.3mf` | the route insert, flat side down: print in red (or any contrast colour) |
+| `*_assembled.3mf` | both together, for viewing only |
+| `fit_test.3mf` | tolerance test |
+| `stl/` | the same parts as STLs |
+| `preview.png` | top-down, assembled, and with the insert lifted out |
+
+Print settings: 0.12 mm Fine, 3 walls, 15 % infill, no supports. For the insert, 2–3 walls are enough (it is
+only 2 mm wide); add a brim if it lifts.
+
+## The real course (`route.gpx`)
+
+No official GPX is published, so `make_hella_route.py` rebuilds the 2026 course from the
+[official course map](https://www.hamburg-halbmarathon.com/2026/06/04/course-preview-your-2026-race-route/).
+That is the 21 May 2026 map with the 4 June change for road works: the Altona loop via Lobuschstraße and Hohenzollernring, and a
+turnaround past Krugkoppelbrücke around km 17.5. The script routes street by street along OSM in the order on the
+map. The result is 21.57 km along road centre lines. The official 21.0975 km is measured on the shortest legal line, and
+Sara's watch recorded 21.43 km. The km markers line up with the official ones. Timestamps in the GPX are
+synthetic (even pace, 2:16). If you have the real recording from Strava or Garmin, export it and use that
+as `route.gpx` instead.
+
 ## Test route
 
-`route.gpx` was not in the repository when this tool was written. `sample_route.gpx` is a **stand-in** made by
-`make_sample_route.py`. It is about 19 km of real Hamburg streets (Rathaus → Alster → Dammtor → Altona
-→ Elbe → Landungsbrücken → HafenCity), used only to test the pipeline. It is not the race
-recording. Put the real `route.gpx` in this folder and run `make_map.py`.
+`sample_route.gpx` is an older **stand-in** made by `make_sample_route.py`. It is about 21 km of real Hamburg streets (Rathaus → Alster → Dammtor → Altona
+→ Elbe → Landungsbrücken → HafenCity), used only to test the pipeline. It is not the race course.

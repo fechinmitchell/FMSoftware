@@ -56,6 +56,23 @@ ROAD_WIDTH_MM = {             # by highway class (min 0.6)
 ROAD_MIN_MM = 0.6
 
 NO_AMS = False                # True: merge everything except route+text into one body
+
+# --- terrain mode (--mode terrain): elevation relief + separate snap-in route insert ---------
+MODE = "city"                 # "city" (OSM buildings/roads) or "terrain" (elevation relief)
+DEM_URL = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png"
+DEM_ZOOM = 14                 # Terrarium tiles (public AWS terrain tiles, no key needed)
+TERRAIN_RES_MM = 0.4          # heightfield grid spacing on the model
+TERRAIN_SMOOTH_MM = 0.8       # gaussian smoothing of the elevation data (removes DEM noise)
+TERRAIN_BASE_MM = 4.0         # lowest land surface height
+TERRAIN_RELIEF_MM = 6.0       # lowest -> highest land spans this much (auto exaggeration)
+TERRAIN_EXAGGERATION = None   # or a number to fix the vertical exaggeration instead
+TERRAIN_WATER_DROP_MM = 0.4   # lakes/rivers sit flat, this far below their lowest shore
+TERRAIN_TEXT_DEPTH_MM = 0.6   # label engraved into the band (plate stays one filament)
+GROOVE_FLOOR_MM = 2.0         # flat floor of the route groove (insert prints flat on this face)
+GROOVE_MIN_DEPTH_MM = 1.2     # groove is at least this deep everywhere
+INSERT_CLEARANCE_MM = 0.15    # gap per side between insert and groove (tune with fit_test.3mf)
+INSERT_RAISE_MM = 1.2         # insert stands this far above the terrain surface
+FIT_TEST_CLEARANCES = (0.10, 0.15, 0.20)
 FIRST_LAYER_MM = 0.2          # Bambu "0.12mm Fine" profile: 0.2 first layer, 0.12 after
 LAYER_MM = 0.12
 MAX_TRIANGLES = 1_500_000
@@ -72,6 +89,7 @@ USER_AGENT = "gpx-relief-map/1.0"
 PREVIEW_COLOURS = {
     "base": "#7a7a7a", "body": "#7a7a7a", "water": "#3f7fd0", "parks": "#4fa64f", "roads": "#f2f2f2",
     "buildings": "#c4c4c4", "route": "#e02020", "text": "#ffffff",
+    "plate": "#d8d8d4", "route_insert": "#e02020",
 }
 # =============================================================================
 
@@ -246,10 +264,24 @@ def _fetch_osm_api_xml(bbox, path):
         for el in d.values():
             out.append(el)
     ET.ElementTree(out).write(path, encoding="utf-8", xml_declaration=True)
+    with open(path + ".bbox.json", "w") as fh:
+        json.dump(list(bbox), fh)
     log(f"  merged {len(nodes)} nodes, {len(ways)} ways, {len(rels)} relations -> {path}")
 
 
-def fetch_osm(bbox):
+def _covering_xml(bbox):
+    """An already-downloaded OSM API extract (with .bbox.json sidecar) that contains bbox."""
+    w, s, e, n = bbox
+    for f in sorted(os.listdir(CACHE_DIR)):
+        if f.endswith(".osm") and os.path.exists(os.path.join(CACHE_DIR, f + ".bbox.json")):
+            with open(os.path.join(CACHE_DIR, f + ".bbox.json")) as fh:
+                W, S, E, N = json.load(fh)
+            if W <= w and S <= s and E >= e and N >= n:
+                return os.path.join(CACHE_DIR, f)
+    return None
+
+
+def fetch_osm(bbox, layers=None):
     """Return {layer: GeoDataFrame (EPSG:4326)}. Raw data is cached in CACHE_DIR."""
     import geopandas as gpd
     import osmnx as ox
@@ -258,7 +290,8 @@ def fetch_osm(bbox):
     key = hashlib.sha1(json.dumps([round(v, 5) for v in bbox]).encode()).hexdigest()[:10]
     out = {}
     missing = []
-    for layer in LAYER_TAGS:
+    layers = list(layers or LAYER_TAGS)
+    for layer in layers:
         p = os.path.join(CACHE_DIR, f"{layer}_{key}.geojson")
         if os.path.exists(p):
             out[layer] = gpd.read_file(p)
@@ -273,8 +306,10 @@ def fetch_osm(bbox):
     ox.settings.requests_timeout = 300
     ox.settings.http_user_agent = USER_AGENT
     ox.settings.overpass_rate_limit = False
-    xml_path = os.path.join(CACHE_DIR, f"osm_api_{key}.osm")
+    xml_path = _covering_xml(bbox) or os.path.join(CACHE_DIR, f"osm_api_{key}.osm")
     overpass_ok = not os.path.exists(xml_path)
+    if not overpass_ok:
+        log(f"OSM: using downloaded extract {xml_path}")
 
     for layer in missing:
         tags = LAYER_TAGS[layer]
@@ -365,24 +400,32 @@ def _parse_height(row):
     return h
 
 
+def route_polygon(frame, route_m, width=None):
+    """Route ribbon (round joins/caps) plus a start disc and, if apart, a finish bar."""
+    width = width or ROUTE_W_MM
+    route_line = frame.to_mm(route_m)
+    route_poly = route_line.buffer(width / 2, quad_segs=8, cap_style="round", join_style="round")
+    start, end = Point(route_line.coords[0]), Point(route_line.coords[-1])
+    markers = [start.buffer(MARKER_R_MM, quad_segs=12)]
+    if start.distance(end) > MARKER_R_MM * 2.5:
+        (x0, y0), (x1, y1) = route_line.coords[-2], route_line.coords[-1]
+        ang = math.degrees(math.atan2(y1 - y0, x1 - x0))
+        bar = affinity.rotate(box(-0.9, -MARKER_R_MM * 1.3, 0.9, MARKER_R_MM * 1.3), ang, origin=(0, 0))
+        markers.append(affinity.translate(bar, x1, y1))
+    route_poly = unary_union([route_poly] + markers)
+    # close slots narrower than the minimum feature (e.g. two parallel bridges 2.3 mm apart)
+    r = MIN_FEATURE_MM / 2 + 0.01
+    route_poly = route_poly.buffer(r, quad_segs=4).buffer(-r, quad_segs=4)
+    route_poly = route_poly.intersection(frame.map_area.buffer(-1.0))
+    return clean(route_poly), route_line
+
+
 def build_layers(frame, route_m, osm):
     tile, map_area = frame.tile, frame.map_area
     L = {}
 
     # route ----------------------------------------------------------------------------
-    route_line = frame.to_mm(route_m)
-    route_poly = route_line.buffer(ROUTE_W_MM / 2, quad_segs=8, cap_style="round", join_style="round")
-    start, end = Point(route_line.coords[0]), Point(route_line.coords[-1])
-    markers = [start.buffer(MARKER_R_MM, quad_segs=12)]
-    if start.distance(end) > MARKER_R_MM * 2.5:
-        # finish: a bar across the route
-        (x0, y0), (x1, y1) = route_line.coords[-2], route_line.coords[-1]
-        ang = math.degrees(math.atan2(y1 - y0, x1 - x0))
-        bar = affinity.rotate(box(-0.9, -MARKER_R_MM * 1.3, 0.9, MARKER_R_MM * 1.3), ang, origin=(0, 0))
-        markers.append(affinity.translate(bar, x1, y1))
-    route_poly = unary_union([route_poly] + markers).intersection(map_area.buffer(-1.0))
-    L["route"] = clean(route_poly)
-    L["route_line"] = route_line
+    L["route"], L["route_line"] = route_polygon(frame, route_m)
     keep_out = L["route"].buffer(0.05)     # tiny gap so parts never share faces
 
     # water ------------------------------------------------------------------------------
@@ -769,19 +812,316 @@ def make_preview(path, meshes, title, z_split=None):
     plt.close(fig)
 
 
+
+# -----------------------------------------------------------------------------
+# TERRAIN MODE: elevation relief plate with a groove + separate snap-in route insert
+# -----------------------------------------------------------------------------
+def _lonlat_to_tile(lon, lat, z):
+    n = 2 ** z
+    x = (np.asarray(lon) + 180.0) / 360.0 * n
+    lat_r = np.radians(np.asarray(lat))
+    y = (1.0 - np.arcsinh(np.tan(lat_r)) / math.pi) / 2.0 * n
+    return x, y
+
+
+def fetch_dem(bbox_ll, z=None):
+    """Mosaic of Terrarium tiles covering bbox -> (heights in m, x0_tile, y0_tile, z)."""
+    import matplotlib.image as mpimg
+    z = z or DEM_ZOOM
+    w, s_, e, n = bbox_ll
+    tx0, ty1 = _lonlat_to_tile(w, s_, z)
+    tx1, ty0 = _lonlat_to_tile(e, n, z)
+    xs = range(int(math.floor(tx0)), int(math.floor(tx1)) + 1)
+    ys = range(int(math.floor(ty0)), int(math.floor(ty1)) + 1)
+    d = os.path.join(CACHE_DIR, "dem", str(z))
+    os.makedirs(d, exist_ok=True)
+    rows = []
+    for ty in ys:
+        row = []
+        for tx in xs:
+            p = os.path.join(d, f"{tx}_{ty}.png")
+            if not os.path.exists(p):
+                for attempt in range(4):
+                    try:
+                        data = _http_get(DEM_URL.format(z=z, x=tx, y=ty), timeout=60)
+                        break
+                    except Exception:                            # noqa: BLE001
+                        if attempt == 3:
+                            raise
+                        time.sleep(2 * (attempt + 1))
+                with open(p, "wb") as f:
+                    f.write(data)
+            im = mpimg.imread(p)[:, :, :3] * 255.0
+            row.append(im[:, :, 0] * 256.0 + im[:, :, 1] + im[:, :, 2] / 256.0 - 32768.0)
+        rows.append(np.hstack(row))
+    log(f"DEM: {len(xs)}x{len(ys)} Terrarium tiles at zoom {z} (cached in {d})")
+    return np.vstack(rows), xs[0], ys[0], z
+
+
+def _gauss(a, sigma):
+    if sigma <= 0.3:
+        return a
+    r = int(math.ceil(3 * sigma))
+    k = np.exp(-0.5 * (np.arange(-r, r + 1) / sigma) ** 2)
+    k /= k.sum()
+    p = np.pad(a, r, mode="edge")
+    p = np.apply_along_axis(lambda v: np.convolve(v, k, mode="valid"), 0, p)
+    return np.apply_along_axis(lambda v: np.convolve(v, k, mode="valid"), 1, p)
+
+
+def terrain_grid(frame, water_mm):
+    """Heights (model mm) on a regular grid over the map area. Returns (x0, y0, res, Z, info)."""
+    res = TERRAIN_RES_MM
+    x0, y0 = 0.0, LABEL_BAND_MM - 1.0                    # 1 mm under the band for overlap
+    nx = int(math.ceil(frame.tile_w / res)) + 1
+    ny = int(math.ceil((frame.tile_h - y0) / res)) + 1
+    gx = x0 + np.arange(nx) * res
+    gy = y0 + np.arange(ny) * res
+    GX, GY = np.meshgrid(gx, gy)                          # (ny, nx)
+    # model mm -> UTM -> lon/lat -> DEM pixel
+    ux = frame.ox + GX / frame.scale
+    uy = frame.oy + (GY - LABEL_BAND_MM) / frame.scale
+    to_ll = Transformer.from_crs(UTM_EPSG, 4326, always_xy=True)
+    lon, lat = to_ll.transform(ux.ravel(), uy.ravel())
+    w, s_, e, n = frame.bbox_ll
+    pad = 0.01
+    dem, tx0, ty0, z = fetch_dem((w - pad, s_ - pad, e + pad, n + pad))
+    px, py = _lonlat_to_tile(lon, lat, z)
+    px = (px - tx0) * 256 - 0.5
+    py = (py - ty0) * 256 - 0.5
+    i0 = np.clip(np.floor(px).astype(int), 0, dem.shape[1] - 2)
+    j0 = np.clip(np.floor(py).astype(int), 0, dem.shape[0] - 2)
+    fx, fy = np.clip(px - i0, 0, 1), np.clip(py - j0, 0, 1)
+    h = (dem[j0, i0] * (1 - fx) * (1 - fy) + dem[j0, i0 + 1] * fx * (1 - fy)
+         + dem[j0 + 1, i0] * (1 - fx) * fy + dem[j0 + 1, i0 + 1] * fx * fy).reshape(ny, nx)
+    h = _gauss(h, TERRAIN_SMOOTH_MM / res)
+
+    # water: flat, per water body, at its low shore level
+    wmask = np.zeros_like(h, bool)
+    levels = []
+    for poly in getattr(water_mm, "geoms", [water_mm]):
+        if poly.is_empty or poly.area < 4:
+            continue
+        m = shapely.contains_xy(poly, GX, GY)
+        if m.sum() < 4:
+            continue
+        ring = shapely.contains_xy(poly.buffer(1.0), GX, GY) & ~m
+        lvl = np.percentile(h[ring], 10) if ring.any() else np.percentile(h[m], 10)
+        h[m] = lvl
+        wmask |= m
+        levels.append(lvl)
+    land = h[~wmask] if (~wmask).any() else h
+    lo, hi = np.percentile(land, 0.5), np.percentile(land, 99.5)
+    lo = min(lo, min(levels, default=lo))
+    span = max(hi - lo, 1.0)
+    if TERRAIN_EXAGGERATION:
+        k = frame.scale * TERRAIN_EXAGGERATION              # mm per m of elevation
+    else:
+        k = TERRAIN_RELIEF_MM / span
+    Z = TERRAIN_BASE_MM + (np.clip(h, lo, hi + span) - lo) * k
+    Z[wmask] -= TERRAIN_WATER_DROP_MM
+    Z = np.maximum(Z, GROOVE_FLOOR_MM + GROOVE_MIN_DEPTH_MM)
+    info = {"elev_min_m": float(lo), "elev_max_m": float(hi), "mm_per_m": float(k),
+            "exaggeration": float(k / frame.scale), "z_max": float(Z.max())}
+    log(f"Terrain: elevation {lo:.0f}..{hi:.0f} m -> {Z.min():.2f}..{Z.max():.2f} mm, vertical "
+        f"exaggeration x{k / frame.scale:.1f}, grid {nx}x{ny} @ {res} mm")
+    return x0, y0, res, Z, info
+
+
+def heightfield_solid(x0, y0, res, Z):
+    """Closed manifold: top = height grid, flat bottom at z=0, vertical sides."""
+    ny, nx = Z.shape
+    gx = x0 + np.arange(nx) * res
+    gy = y0 + np.arange(ny) * res
+    GX, GY = np.meshgrid(gx, gy)
+    top = np.column_stack([GX.ravel(), GY.ravel(), Z.ravel()])
+    idx = np.arange(nx * ny).reshape(ny, nx)
+    a, b = idx[:-1, :-1].ravel(), idx[:-1, 1:].ravel()
+    c, d = idx[1:, 1:].ravel(), idx[1:, :-1].ravel()
+    faces = [np.column_stack([a, b, c]), np.column_stack([a, c, d])]
+    # perimeter, counter-clockwise seen from above
+    ring = np.concatenate([idx[0, :], idx[1:, -1], idx[-1, -2::-1], idx[-2:0:-1, 0]])
+    nt = len(top)
+    bot = top[ring].copy()
+    bot[:, 2] = 0.0
+    centre = np.array([[gx.mean(), gy.mean(), 0.0]])
+    verts = np.vstack([top, bot, centre])
+    nb = len(ring)
+    bi = nt + np.arange(nb)
+    bj = nt + (np.arange(nb) + 1) % nb
+    ti, tj = ring, np.roll(ring, -1)
+    faces += [np.column_stack([bi, bj, tj]), np.column_stack([bi, tj, ti]),
+              np.column_stack([np.full(nb, nt + nb), bj, bi])]
+    F = np.vstack(faces).astype(np.uint32)
+    mesh = mf.Mesh(vert_properties=np.ascontiguousarray(verts, dtype=np.float32),
+                   tri_verts=np.ascontiguousarray(F))
+    m = mf.Manifold(mesh)
+    if m.status() != mf.Error.NoError:
+        raise RuntimeError(f"heightfield not manifold: {m.status()}")
+    return m
+
+
+def sample_grid(x0, y0, res, Z, pts):
+    """Bilinear height at model points (N,2)."""
+    p = np.asarray(pts)
+    fx = (p[:, 0] - x0) / res
+    fy = (p[:, 1] - y0) / res
+    i = np.clip(np.floor(fx).astype(int), 0, Z.shape[1] - 2)
+    j = np.clip(np.floor(fy).astype(int), 0, Z.shape[0] - 2)
+    u, v = np.clip(fx - i, 0, 1), np.clip(fy - j, 0, 1)
+    return (Z[j, i] * (1 - u) * (1 - v) + Z[j, i + 1] * u * (1 - v)
+            + Z[j + 1, i] * (1 - u) * v + Z[j + 1, i + 1] * u * v)
+
+
+def build_terrain(frame, route_m, osm):
+    water = Polygon()
+    w = _to_utm(osm["water"])
+    wp = [g for g in w.geometry if g.geom_type in ("Polygon", "MultiPolygon")] if len(w) else []
+    if wp:
+        water = clean(frame.to_mm(unary_union(wp)).intersection(frame.map_area), min_area=4.0)
+    x0, y0, res, Z, info = terrain_grid(frame, water)
+
+    insert_fp, route_line = route_polygon(frame, route_m)
+    groove_fp = insert_fp.buffer(INSERT_CLEARANCE_MM, quad_segs=8, join_style="round")
+    # flat groove floor, deep enough under the lowest terrain along the groove
+    edge = np.vstack([np.asarray(r.coords) for p in getattr(groove_fp, "geoms", [groove_fp])
+                      for r in [p.exterior] + list(p.interiors)])
+    inside = np.asarray([pt for pt in route_line.coords])
+    zmin_route = float(min(sample_grid(x0, y0, res, Z, edge).min(),
+                           sample_grid(x0, y0, res, Z, inside).min()))
+    floor = min(GROOVE_FLOOR_MM, zmin_route - GROOVE_MIN_DEPTH_MM)
+
+    band = frame.tile.intersection(box(0, 0, frame.tile_w, LABEL_BAND_MM + 0.5))
+    band_top = TERRAIN_BASE_MM - 0.2
+    hf = heightfield_solid(x0, y0, res, Z)
+    plate = union([hf ^ slab(frame.map_area, -1, 100), slab(band, 0, band_top)])
+    plate = plate - slab(groove_fp, floor, 100)
+    text = text_polygons(LABEL, frame)
+    plate = plate - slab(text, band_top - TERRAIN_TEXT_DEPTH_MM, band_top + 1)
+
+    hf_ins = heightfield_solid(x0, y0, res, Z + INSERT_RAISE_MM)
+    insert = hf_ins ^ slab(insert_fp, floor, 100)
+    info.update({"groove_floor_mm": floor, "route_min_surface_mm": zmin_route,
+                 "insert_height_mm": [float(INSERT_RAISE_MM + zmin_route - floor),
+                                      float(info["z_max"] + INSERT_RAISE_MM - floor)]})
+    return {"plate": plate, "route_insert": insert}, info
+
+
+def build_fit_test():
+    """Small block with grooves at several clearances + one nominal insert bar."""
+    n = len(FIT_TEST_CLEARANCES)
+    L_, pitch = 30.0, 8.0
+    W = 10 + pitch * (n - 1) + 10
+    block = slab(box(0, 0, W, L_ + 8), 0, 5.0)
+    marks = []
+    for i, c in enumerate(FIT_TEST_CLEARANCES):
+        x = 10 + i * pitch
+        g = box(x - ROUTE_W_MM / 2 - c, 4, x + ROUTE_W_MM / 2 + c, 4 + L_)
+        block = block - slab(g, GROOVE_FLOOR_MM, 10)
+        for k in range(i + 1):                           # 1, 2, 3 dots = clearance order
+            marks.append(Point(x - (i * 1.2) / 2 + k * 1.2, 2.0).buffer(0.45, quad_segs=6))
+    block = block - slab(unary_union(marks), 5.0 - 0.6, 6)
+    bar = slab(box(0, 0, L_ - 2, ROUTE_W_MM), 0, 5.0 - GROOVE_FLOOR_MM + INSERT_RAISE_MM)
+    bar = bar.translate((0, L_ + 14, 0))
+    return {"fit_block": block, "fit_insert": bar}
+
+
+def run_terrain(route, frame, t0):
+    osm = fetch_osm(frame.bbox_ll, layers=["water"])
+    check_route_on_land(route, osm)
+    S, info = build_terrain(frame, route, osm)
+    os.makedirs(os.path.join(OUT_DIR, "stl"), exist_ok=True)
+
+    log("\nVerification")
+    log(f"  {'part':<13} {'watertight':<10} {'triangles':>10}   bbox min (mm)            bbox max (mm)")
+    meshes, total, ok_all = {}, 0, True
+    for name, m in S.items():
+        tm = to_trimesh(m)
+        wt = bool(tm.is_watertight and tm.is_winding_consistent and tm.volume > 0)
+        ok_all &= wt
+        total += len(tm.faces)
+        lo, hi = tm.bounds
+        log(f"  {name:<13} {str(wt):<10} {len(tm.faces):>10,}   "
+            f"({lo[0]:6.1f},{lo[1]:6.1f},{lo[2]:5.2f})  ({hi[0]:6.1f},{hi[1]:6.1f},{hi[2]:5.2f})")
+        meshes[name] = tm
+    log(f"  total triangles: {total:,} (limit {MAX_TRIANGLES:,}) -> "
+        f"{'OK' if total <= MAX_TRIANGLES else 'TOO MANY'}")
+    clash = (S["plate"] ^ S["route_insert"]).volume()
+    log(f"  insert/plate overlap when assembled: {clash:.4f} mm^3 (should be ~0)")
+    log(f"  groove: floor Z {info['groove_floor_mm']:.2f} mm, clearance {INSERT_CLEARANCE_MM} mm/side; "
+        f"insert {info['insert_height_mm'][0]:.1f}-{info['insert_height_mm'][1]:.1f} mm tall, "
+        f"{INSERT_RAISE_MM} mm proud of the terrain")
+    ok_all &= clash < 0.05
+
+    plate_xy = (256 - frame.tile_w) / 2, (256 - frame.tile_h) / 2
+    base = os.path.join(OUT_DIR, OUT_NAME)
+    ins = meshes["route_insert"].copy()
+    ins.apply_translation((0, 0, -info["groove_floor_mm"]))       # print flat on its floor face
+    fit = {k: to_trimesh(v) for k, v in build_fit_test().items()}
+    files = {
+        f"{base}_terrain_plate.3mf": [("plate", meshes["plate"])],
+        f"{base}_route_insert.3mf": [("route_insert", ins)],
+        f"{base}_assembled.3mf": [("plate", meshes["plate"]), ("route_insert", meshes["route_insert"])],
+    }
+    for path, ms in files.items():
+        write_3mf(path, ms, plate_xy)
+    write_3mf(os.path.join(OUT_DIR, "fit_test.3mf"), list(fit.items()), (100, 100))
+    meshes["plate"].export(os.path.join(OUT_DIR, "stl", "plate.stl"))
+    ins.export(os.path.join(OUT_DIR, "stl", "route_insert.stl"))
+    for k, v in fit.items():
+        v.export(os.path.join(OUT_DIR, "stl", f"{k}.stl"))
+    import trimesh
+    re_ok = all(g.is_watertight for p in list(files) + [os.path.join(OUT_DIR, "fit_test.3mf")]
+                for g in trimesh.load(p).geometry.values())
+    log(f"\nWrote {', '.join(os.path.basename(p) for p in files)}, fit_test.3mf and STLs in {OUT_DIR}/")
+    log(f"Re-loaded all 3MFs: watertight = {re_ok}")
+    ok_all &= re_ok
+
+    # preview: top, angled assembled, angled exploded
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    asm = [("plate", meshes["plate"]), ("route_insert", meshes["route_insert"])]
+    lifted = meshes["route_insert"].copy()
+    lifted.apply_translation((0, 0, 14))
+    views = [("top-down", render(asm, "top", (1300, 1300))),
+             ("assembled", render(asm, "angled", (1300, 1300))),
+             ("route insert lifted out", render([("plate", meshes["plate"]), ("route_insert", lifted)],
+                                                 "angled", (1300, 1300)))]
+    fig, ax = plt.subplots(1, 3, figsize=(27, 9.6), dpi=100)
+    for a_, (t, im) in zip(ax, views):
+        a_.imshow(np.clip(im, 0, 1))
+        a_.set_title(t, color="w", fontsize=14)
+        a_.axis("off")
+    fig.patch.set_facecolor("#222226")
+    fig.suptitle(f"{LABEL}   terrain x{info['exaggeration']:.1f}   ({frame.tile_w:.0f} x {frame.tile_h:.0f} mm)",
+                 color="w", fontsize=15, y=0.985)
+    fig.tight_layout(rect=(0, 0, 1, 0.95))
+    pv = os.path.join(OUT_DIR, "preview.png")
+    fig.savefig(pv, facecolor=fig.get_facecolor())
+    plt.close(fig)
+    log(f"Wrote {pv}   [{time.time()-t0:.0f} s]")
+    info.update({"tile_mm": [frame.tile_w, frame.tile_h], "triangles": total, "watertight": bool(ok_all)})
+    with open(os.path.join(OUT_DIR, "info.json"), "w") as f:
+        json.dump(info, f, indent=2)
+    if not ok_all or total > MAX_TRIANGLES:
+        sys.exit("verification failed")
+
 # -----------------------------------------------------------------------------
 # main
 # -----------------------------------------------------------------------------
 def main():
-    global GPX_FILE, OUT_NAME, LABEL, NO_AMS, OUT_DIR
+    global GPX_FILE, OUT_NAME, LABEL, NO_AMS, OUT_DIR, MODE
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--gpx", default=GPX_FILE)
     ap.add_argument("--out", default=OUT_NAME, help="output base name")
     ap.add_argument("--out-dir", default=OUT_DIR)
     ap.add_argument("--label", default=LABEL)
     ap.add_argument("--no-ams", action="store_true", default=NO_AMS)
+    ap.add_argument("--mode", choices=["city", "terrain"], default=MODE)
     a = ap.parse_args()
-    GPX_FILE, OUT_NAME, LABEL, NO_AMS, OUT_DIR = a.gpx, a.out, a.label, a.no_ams, a.out_dir
+    GPX_FILE, OUT_NAME, LABEL, NO_AMS, OUT_DIR, MODE = (a.gpx, a.out, a.label, a.no_ams,
+                                                       a.out_dir, a.mode)
 
     t0 = time.time()
     route = load_route(GPX_FILE)
@@ -789,6 +1129,8 @@ def main():
     log(f"Tile: {frame.tile_w:.1f} x {frame.tile_h:.1f} mm (map {frame.map_w:.1f} x {frame.map_h:.1f}, "
         f"label band {LABEL_BAND_MM:g}), scale 1:{1000/frame.scale:,.0f}")
     log("bbox (W,S,E,N): " + ", ".join(f"{v:.5f}" for v in frame.bbox_ll))
+    if MODE == "terrain":
+        return run_terrain(route, frame, t0)
     osm = fetch_osm(frame.bbox_ll)
     L = build_layers(frame, route, osm)
     check_route_on_land(route, osm)
