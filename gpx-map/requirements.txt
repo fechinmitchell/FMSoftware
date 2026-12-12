@@ -1,0 +1,10 @@
+geopandas==1.2.1
+gpxpy==1.6.2
+manifold3d==4.0.0
+matplotlib==3.11.2
+networkx==3.7
+numpy>=2.0
+osmnx==2.2.0
+pyproj==3.8.0
+shapely==2.2.0
+trimesh==5.2.5

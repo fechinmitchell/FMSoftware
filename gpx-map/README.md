@@ -1,0 +1,111 @@
+# GPX → multicolour 3D city relief map
+
+`make_map.py` turns a running GPX file into a 3D printable relief map: an OpenStreetMap city
+plate with water, parks, roads and buildings, plus your route standing out on top. It is set up for a Bambu Lab P1S
+(256 mm plate) and Bambu Studio.
+
+## Setup (once)
+
+```bash
+cd gpx-map
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+```
+
+## Run
+
+```bash
+.venv/bin/python make_map.py                       # route.gpx -> out/hamburg_halfmarathon.3mf
+.venv/bin/python make_map.py --no-ams              # single-filament version (see below)
+```
+
+### Another GPX
+
+```bash
+.venv/bin/python make_map.py --gpx berlin.gpx --out berlin_marathon \
+    --label "BERLIN MARATHON 2027 · 42.2 KM · 4:05" --out-dir out_berlin
+```
+
+Everything else is in the **CONFIG block** at the top of `make_map.py`. For a city in a
+different UTM zone, change `UTM_EPSG` (326xx, where xx is the zone; e.g. 32633 for Berlin, 32630 for London).
+Other useful settings: `TILE_LONG_MM`, `ROUTE_W_MM`, `ROAD_WIDTH_MM`, `BLD_CLOSE_MM` (how hard buildings
+merge into blocks) and `PREVIEW_COLOURS`.
+
+OSM data is downloaded once and cached in `cache/`, keyed by bounding box, so reruns with the
+same GPX work offline. The script tries Overpass first. If Overpass is unreachable, it falls back to a tiled
+download from the main OSM API. Delete `cache/*_<key>.geojson` to force a refresh.
+
+### Outputs (`out/`)
+
+| file | what |
+|---|---|
+| `hamburg_halfmarathon.3mf` | 7 named objects: base, water, parks, roads, buildings, route, text. They share one origin and are centred on the 256 mm plate |
+| `stl/<part>.stl` | the same parts as separate STLs (backup) |
+| `preview.png` | rendered from the actual meshes: top-down and angled views |
+| `info.json` | tile size, scale, triangle count, colour-change layer |
+
+Each run prints a verification table: watertight status, bounding box in mm and triangle count for every part. It also prints the total (the limit is 1.5 M), the overlap between
+parts, and how much area falls below the 0.4 mm minimum feature. Finally it re-reads the written 3MF and STLs
+and checks them again. The script exits non-zero if anything fails.
+
+### Layer stack (mm)
+
+| part | Z | note |
+|---|---|---|
+| base | 0 – 3.0 | rounded rectangle, 8 mm corners; water pocket cut in |
+| water | 1.8 – 2.4 | inlay; its surface sits 0.6 below the land |
+| parks | 3.0 – 3.4 | |
+| roads | 3.0 – 3.4 | width by class, min 0.6; footways/service roads excluded |
+| buildings | 3.0 – 3.8 … 6.0 | height from OSM `height` / `building:levels`; touching buildings merged into blocks, blocks < 1.5 mm² dropped |
+| route | 3.0 – 7.2 | 2.0 mm wide, round joins/caps, start/finish marker; top = tallest building + 1.2 |
+| text | 3.0 – 3.6 | label in the 12 mm band under the map |
+
+Where roads, buildings or the route cross water, they reach down to the water surface, so nothing is printed
+over air.
+
+## Bambu Studio
+
+1. **File → Import → Import 3MF/STL** and pick `hamburg_halfmarathon.3mf`.
+   When Bambu Studio asks *"load these files as a single object with multiple parts?"*, answer
+   **Yes**. That keeps all parts aligned. If you answer No, each part drops to the bed separately.
+2. In the object list, expand the object and set a filament on each part (base, water, …).
+3. Printer: P1S, 0.4 mm nozzle. Process: **0.12 mm Fine @BBL P1S**, then:
+   - Walls: **3**
+   - Sparse infill: **15 %** (grid or gyroid)
+   - Top shell layers: 5 or more, so the thin colour layers fully cover the base
+   - Supports: off (nothing overhangs)
+   - Prime tower: on (default for multicolour). "Flush into objects' infill" saves filament.
+   - Plate: textured PEI, brim off
+
+### Filaments
+
+Preview colours are grey base, light grey buildings, blue water, green parks, red route and
+white text and roads. That is 6 colours, and one AMS holds 4. A good 4-slot mapping:
+
+| slot | filament | parts |
+|---|---|---|
+| 1 | grey | base, parks |
+| 2 | white / light grey | roads, buildings, text |
+| 3 | blue | water |
+| 4 | red | route |
+
+### NO_AMS mode (single extruder, one pause)
+
+`--no-ams` (or `NO_AMS = True`) merges base, water recess, parks, roads and buildings into one
+body. Only `route` and `text` stay separate, and the text is extruded up to the route top so its face
+picks up the route colour. The script prints the layer where only the route is left, e.g.
+
+```
+Above Z = 6.00 mm only the route and text remain. ... Add the filament-change pause on layer 50.
+```
+
+In Bambu Studio, slice, drag the layer slider to that layer, right-click **+** and choose **Add pause**
+(or "Change filament"). Print in grey, and swap to red when the printer pauses. The preview for this mode shows the
+result of that one swap.
+
+## Test route
+
+`route.gpx` was not in the repository when this tool was written. `sample_route.gpx` is a **stand-in** made by
+`make_sample_route.py`. It is about 19 km of real Hamburg streets (Rathaus → Alster → Dammtor → Altona
+→ Elbe → Landungsbrücken → HafenCity), used only to test the pipeline. It is not the race
+recording. Put the real `route.gpx` in this folder and run `make_map.py`.
