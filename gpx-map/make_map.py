@@ -46,6 +46,14 @@ ROUTE_W_MM = 2.0
 ROUTE_MAX_WATER_M = 150.0     # warn if the track crosses water for longer than this (bridges)
 MARKER_R_MM = 2.6             # start/finish disc radius
 TEXT_H_MM = 0.6
+TEXT_INSERTS = False          # True: label is cut as slots, letters are separate press-in pieces
+TEXT_INSERT_BAND_MM = 21.0    # label band height in text-insert mode (two lines, bigger letters)
+TEXT_LINE_CAPS_MM = (7.0, 6.0)  # cap height of line 1 / line 2 in text-insert mode
+TEXT_SLOT_DEPTH_MM = 2.0      # letter slots go this deep into the 3 mm base
+TEXT_PROUD_MM = 0.6           # letters stand this far above the band when pressed in
+TEXT_CLEARANCE_MM = 0.15      # gap per side between letter and slot (tune with fit_test.3mf)
+TEXT_LEADIN_MM = (0.15, 0.3)  # letter bottom inset per side / height (elephant foot + lead-in)
+TEXT_FIT_CLEARANCES = (0.10, 0.15, 0.20)
 
 MIN_FEATURE_MM = 0.4          # 0.4 mm nozzle: nothing thinner than this survives
 ROAD_WIDTH_MM = {             # by highway class (min 0.6)
@@ -92,7 +100,7 @@ USER_AGENT = "gpx-relief-map/1.0"
 PREVIEW_COLOURS = {
     "base": "#7a7a7a", "body": "#7a7a7a", "water": "#3f7fd0", "parks": "#4fa64f", "roads": "#f2f2f2",
     "buildings": "#c4c4c4", "route": "#e02020", "text": "#ffffff",
-    "plate": "#d8d8d4", "route_insert": "#e02020",
+    "plate": "#d8d8d4", "route_insert": "#e02020", "text_inserts": "#f4f4f4",
 }
 # =============================================================================
 
@@ -531,7 +539,16 @@ def build_layers(frame, route_m, osm):
     L["parks"] = clean(simplify_mm(parks), min_area=2.0)
 
     # text ------------------------------------------------------------------------------
-    L["text"] = text_polygons(LABEL, frame)
+    if TEXT_INSERTS:
+        glyphs = text_glyphs(LABEL, frame)
+        c = TEXT_CLEARANCE_MM
+        # slot = letter + clearance; slots closer than 0.4 mm merge, tiny islands are dropped
+        slot = clean(unary_union([g.buffer(c, quad_segs=6) for _, g in glyphs]))
+        L["text"] = slot
+        inner = slot.buffer(-c, quad_segs=6)
+        L["glyphs"] = [(n, clean(inner.intersection(g.buffer(0.01)))) for n, g in glyphs]
+    else:
+        L["text"] = text_polygons(LABEL, frame)
     return L
 
 
@@ -558,6 +575,65 @@ def text_polygons(label, frame):
     cy = LABEL_BAND_MM / 2 + 0.6 - (miny + maxy) / 2
     g = affinity.translate(g, cx, cy)
     return clean(g, min_feat=MIN_FEATURE_MM)
+
+
+_CHAR_NAMES = {"·": "dot", ".": "point", ":": "colon", ",": "comma", "-": "dash", "/": "slash",
+               "'": "apos", "&": "and", "!": "excl", "?": "q"}
+
+
+def _line_glyph_groups(line, cap):
+    """Letter shapes of one text line, one entry per visible character (':' is two dots).
+    Each character's outline rings are the ones its prefix adds, so kerned pairs stay apart."""
+    from matplotlib.font_manager import FontProperties
+    from matplotlib.textpath import TextPath
+    fp = FontProperties(family="DejaVu Sans", weight="bold")
+
+    def rings(txt):
+        if not txt:
+            return []
+        return [r for r in TextPath((0, 0), txt, size=cap / 0.73, prop=fp).to_polygons() if len(r) >= 3]
+
+    out, prev = [], 0
+    for i, ch in enumerate(line):
+        rs = rings(line[:i + 1])
+        new, prev = rs[prev:], len(rs)
+        if ch.isspace() or not new:
+            continue
+        g = Polygon()
+        for r in new:                                   # even-odd inside one glyph
+            g = g.symmetric_difference(Polygon(r).buffer(0))
+        out.append((ch, polys_only(g)))
+    return out
+
+
+def text_glyphs(label, frame):
+    """Two-line label for text-insert mode: list of (name, polygon) per character, in mm."""
+    if "\n" in label:
+        lines = label.split("\n", 1)
+    elif " · " in label:
+        lines = label.split(" · ", 1)
+    else:
+        lines = [label]
+    caps = TEXT_LINE_CAPS_MM[:len(lines)]
+    rows = [_line_glyph_groups(ln.strip(), c) for ln, c in zip(lines, caps)]
+    avail = frame.tile_w - 2 * CORNER_R_MM - 4
+    widths = [max(p.bounds[2] for _, p in r) - min(p.bounds[0] for _, p in r) for r in rows]
+    f = min(1.0, avail / max(widths))
+    gap = 3.0 * f
+    total_h = sum(caps) * f + gap * (len(caps) - 1)
+    y = (LABEL_BAND_MM - total_h) / 2 + 0.3 + total_h       # top of the first line
+    out = []
+    for li, (row, cap) in enumerate(zip(rows, caps)):
+        y -= cap * f
+        x0 = min(p.bounds[0] for _, p in row)
+        dx = frame.tile_w / 2 - widths[li] * f / 2
+        for ci, (ch, p) in enumerate(row):
+            p = affinity.scale(p, f, f, origin=(x0, 0))
+            p = affinity.translate(p, dx - x0, y)
+            nm = _CHAR_NAMES.get(ch, ch if ch.isalnum() else "g")
+            out.append((f"L{li + 1}_{ci + 1:02d}_{nm}", p))
+        y -= gap
+    return out
 
 
 def check_route_on_land(route_m, osm, max_bridge_m=ROUTE_MAX_WATER_M):
@@ -680,6 +756,22 @@ def build_solids(L, frame):
         S["text"] = slab(L["text"], top, text_top)
     info = {"route_top": route_top, "max_bld": max_bld, "colour_change_z": top + max_bld,
             "groove_floor": CITY_GROOVE_FLOOR_MM if CLICK_ROUTE else None}
+    if TEXT_INSERTS:
+        # letter slots cut into the band; each letter is its own press-in piece
+        tfloor = top - TEXT_SLOT_DEPTH_MM
+        S.pop("text", None)
+        S["base"] = S["base"] - slab(L["text"], tfloor, 100)
+        inset, h_in = TEXT_LEADIN_MM
+        letters = []
+        for n_, g in L["glyphs"]:
+            if g.is_empty:
+                continue
+            foot = g.buffer(-inset, quad_segs=6)
+            letters.append((n_, union([slab(foot, tfloor, tfloor + h_in + 0.05),
+                                       slab(g, tfloor + h_in, top + TEXT_PROUD_MM)])))
+        S["text_inserts"] = union([m_ for _, m_ in letters])
+        info["text_floor"] = tfloor
+        info["letters"] = letters
     return S, info
 
 
@@ -838,11 +930,11 @@ def make_preview(path, meshes, title, z_split=None, lift=0.0):
     if lift:
         moved = []
         for n_, m_ in meshes:
-            if n_ == "route_insert":
+            if n_ in ("route_insert", "text_inserts"):
                 m_ = m_.copy()
                 m_.apply_translation((0, 0, lift))
             moved.append((n_, m_))
-        views.append(("route insert lifted out", render(moved, "angled", (1400, 1400), z_split)))
+        views.append(("inserts lifted out", render(moved, "angled", (1400, 1400), z_split)))
     fig, ax = plt.subplots(1, len(views), figsize=(10 * len(views), 10.4), dpi=100)
     for a, (t, im) in zip(ax, views):
         a.imshow(np.clip(im, 0, 1))
@@ -1050,7 +1142,7 @@ def build_terrain(frame, route_m, osm):
     return {"plate": plate, "route_insert": insert}, info
 
 
-def build_fit_test(floor=None, top=None, insert_top=None):
+def build_fit_test(floor=None, top=None, insert_top=None, route=True, letters=False):
     """Block with L-shaped grooves (one per clearance) at the real groove depth, plus one
     L-shaped insert identical in section to the real one (incl. the lead-in step)."""
     floor = GROOVE_FLOOR_MM if floor is None else floor
@@ -1060,21 +1152,41 @@ def build_fit_test(floor=None, top=None, insert_top=None):
     pitch = 9.0
     path = LineString([(0, 0), (0, 22), (8, 22)])               # straight + 90 degree bend
     W = 6 + pitch * (n - 1) + 14
-    block = slab(box(0, 0, W, 34), 0, top)
+    H = (34 if route else 0) + (14 if letters else 0)
+    block = slab(box(0, 0, W, H), 0, top)
     marks = []
+    out = {}
+    if letters:
+        # letter 'R' (counter + diagonal) at the real cap height, slot depth and clearances
+        (_, R), = _line_glyph_groups("R", TEXT_LINE_CAPS_MM[0])
+        R = affinity.translate(R, -R.bounds[0], -R.bounds[1])
+        y0 = H - 11.5
+        tf = top - TEXT_SLOT_DEPTH_MM
+        for i, c in enumerate(TEXT_FIT_CLEARANCES):
+            x = 4 + i * 10.0
+            slot = clean(affinity.translate(R, x, y0).buffer(c, quad_segs=6))
+            block = block - slab(slot, tf, top + 1)
+            for k in range(i + 1):
+                marks.append(Point(x + 2.5 - (i * 1.2) / 2 + k * 1.2, y0 - 1.6).buffer(0.45, quad_segs=6))
+        inset, h_in = TEXT_LEADIN_MM
+        r_ins = union([slab(R.buffer(-inset, quad_segs=6), 0, h_in + 0.05),
+                       slab(R, h_in, TEXT_SLOT_DEPTH_MM + TEXT_PROUD_MM)])
+        out["fit_letter"] = r_ins.translate((W + 6, H - 10, 0))
     ins_poly = path.buffer(ROUTE_W_MM / 2, quad_segs=8, cap_style="round", join_style="round")
-    for i, c in enumerate(FIT_TEST_CLEARANCES):
+    for i, c in enumerate(FIT_TEST_CLEARANCES if route else ()):
         x = 5 + i * pitch
         g = affinity.translate(ins_poly.buffer(c, quad_segs=8), x, 6)
         block = block - slab(g, floor, top + 1)
         for k in range(i + 1):                           # 1, 2, 3 dots = clearance order
             marks.append(Point(x - (i * 1.2) / 2 + k * 1.2, 2.5).buffer(0.45, quad_segs=6))
     block = block - slab(unary_union(marks), top - 0.6, top + 1)
-    inset, h_in = INSERT_LEADIN_MM
-    bar = union([slab(ins_poly.buffer(-inset, quad_segs=8), 0, h_in + 0.05),
-                 slab(ins_poly, h_in, insert_top - floor)])
-    bar = bar.translate((W + 6, 6, 0))
-    return {"fit_block": block, "fit_insert": bar}
+    out["fit_block"] = block
+    if route:
+        inset, h_in = INSERT_LEADIN_MM
+        bar = union([slab(ins_poly.buffer(-inset, quad_segs=8), 0, h_in + 0.05),
+                     slab(ins_poly, h_in, insert_top - floor)])
+        out["fit_insert"] = bar.translate((W + 6, 6, 0))
+    return {k: out[k] for k in ("fit_block", "fit_insert", "fit_letter") if k in out}
 
 
 def run_terrain(route, frame, t0):
@@ -1161,8 +1273,42 @@ def run_terrain(route, frame, t0):
 # -----------------------------------------------------------------------------
 # main
 # -----------------------------------------------------------------------------
+def write_letters(info, frame, plate):
+    """Letters laid out flat for printing, in reading order (rows), one named object each.
+    Also writes verify/letters_in_place.stl (assembled position) for check_fit.py."""
+    import trimesh
+    tfloor = info["text_floor"]
+    placed, inplace = [], []
+    x, y, row_h, row = 0.0, 0.0, 0.0, None
+    for n_, m in info["letters"]:
+        tm = to_trimesh(m)
+        inplace.append(tm.copy())
+        tm.apply_translation((0, 0, -tfloor))
+        lo, hi = tm.bounds
+        line = n_.split("_")[0]
+        if row is not None and (line != row or x + (hi[0] - lo[0]) > 200):
+            x, y, row_h = 0.0, y - row_h - 5.0, 0.0
+        row = line
+        tm.apply_translation((x - lo[0], y - hi[1], 0))
+        x += hi[0] - lo[0] + 3.0
+        row_h = max(row_h, hi[1] - lo[1])
+        placed.append((n_, tm))
+    allv = np.vstack([t.vertices for _, t in placed])
+    lo, hi = allv.min(0), allv.max(0)
+    off = (128 - (lo[0] + hi[0]) / 2, 128 - (lo[1] + hi[1]) / 2)
+    p = os.path.join(OUT_DIR, f"{OUT_NAME}_letters.3mf")
+    write_3mf(p, placed, off)
+    one = trimesh.util.concatenate([t for _, t in placed])
+    one.apply_translation((off[0], off[1], 0))
+    one.export(os.path.join(OUT_DIR, "stl", "letters.stl"))
+    os.makedirs(os.path.join(OUT_DIR, "verify"), exist_ok=True)
+    trimesh.util.concatenate(inplace).export(os.path.join(OUT_DIR, "verify", "letters_in_place.stl"))
+    log(f"  letters plate: {len(placed)} pieces, {hi[0]-lo[0]:.0f} x {hi[1]-lo[1]:.0f} mm")
+    return [p]
+
+
 def main():
-    global GPX_FILE, OUT_NAME, LABEL, NO_AMS, OUT_DIR, MODE, CLICK_ROUTE
+    global GPX_FILE, OUT_NAME, LABEL, NO_AMS, OUT_DIR, MODE, CLICK_ROUTE, TEXT_INSERTS, LABEL_BAND_MM
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--gpx", default=GPX_FILE)
     ap.add_argument("--out", default=OUT_NAME, help="output base name")
@@ -1172,8 +1318,13 @@ def main():
     ap.add_argument("--mode", choices=["city", "terrain"], default=MODE)
     ap.add_argument("--click-route", action="store_true", default=CLICK_ROUTE,
                     help="city mode: route as a separate insert that clicks into a groove")
+    ap.add_argument("--text-inserts", action="store_true", default=TEXT_INSERTS,
+                    help="city mode: label as slots + separate press-in letters (any colours)")
     a = ap.parse_args()
     CLICK_ROUTE = a.click_route
+    TEXT_INSERTS = a.text_inserts and a.mode == "city"
+    if TEXT_INSERTS:
+        LABEL_BAND_MM = TEXT_INSERT_BAND_MM
     GPX_FILE, OUT_NAME, LABEL, NO_AMS, OUT_DIR, MODE = (a.gpx, a.out, a.label, a.no_ams,
                                                        a.out_dir, a.mode)
 
@@ -1190,12 +1341,13 @@ def main():
     check_route_on_land(route, osm)
     S, info = build_solids(L, frame)
 
-    if NO_AMS and CLICK_ROUTE:
-        S = {"body": union([S[k] for k in ("base", "parks", "roads", "buildings", "text")]),
-             "route_insert": S["route_insert"]}
-    elif NO_AMS:
-        S = {"body": union([S[k] for k in ("base", "parks", "roads", "buildings")]),
-             "route": S["route"], "text": S["text"]}
+    if NO_AMS:
+        keys = ["base", "parks", "roads", "buildings"] + (["text"] if CLICK_ROUTE and "text" in S else [])
+        S2 = {"body": union([S[k] for k in keys])}
+        for k in ("route_insert", "route", "text", "text_inserts"):
+            if k in S and k not in keys:
+                S2[k] = S[k]
+        S = S2
 
     meshes = []
     total = 0
@@ -1240,12 +1392,31 @@ def main():
 
     os.makedirs(os.path.join(OUT_DIR, "stl"), exist_ok=True)
     plate = (256 - frame.tile_w) / 2, (256 - frame.tile_h) / 2
-    suffix = ("_no_ams" if NO_AMS else "") + ("_click" if CLICK_ROUTE else "")
+    suffix = ("_no_ams" if NO_AMS else "") + ("_click" if CLICK_ROUTE else "") + (
+        "_slots" if TEXT_INSERTS else "")
     p3mf = os.path.join(OUT_DIR, f"{OUT_NAME}{suffix}.3mf")
-    map_meshes = [(n_, t_) for n_, t_ in meshes if n_ != "route_insert"]
+    INSERTS = ("route_insert", "text_inserts")
+    map_meshes = [(n_, t_) for n_, t_ in meshes if n_ not in INSERTS]
     write_3mf(p3mf, map_meshes, plate)
-    extra = []
+    extra, stl_names = [], [n_ for n_, _ in meshes if n_ != "text_inserts"]
+    if TEXT_INSERTS:
+        extra += write_letters(info, frame, plate)
+        stl_names.append("letters")
+        if "route_insert" not in S:
+            pasm = os.path.join(OUT_DIR, f"{OUT_NAME}{suffix}_assembled_view_only.3mf")
+            write_3mf(pasm, meshes, plate)
+            extra.append(pasm)
+    if CLICK_ROUTE or TEXT_INSERTS:
+        fit = {k: to_trimesh(v) for k, v in build_fit_test(
+            info["groove_floor"], BASE_MM, info["route_top"], route=CLICK_ROUTE,
+            letters=TEXT_INSERTS).items()}
+        write_3mf(os.path.join(OUT_DIR, "fit_test.3mf"), list(fit.items()), (100, 100))
+        for k, v in fit.items():
+            v.export(os.path.join(OUT_DIR, "stl", f"{k}.stl"))
+        extra.append(os.path.join(OUT_DIR, "fit_test.3mf"))
     for name, tm in meshes:
+        if name == "text_inserts":
+            continue
         if name == "route_insert":
             tm = tm.copy()
             tm.apply_translation((0, 0, -info["groove_floor"]))     # print flat on its floor
@@ -1253,22 +1424,17 @@ def main():
             write_3mf(pins, [("route_insert", tm)], plate)
             pasm = os.path.join(OUT_DIR, f"{OUT_NAME}{suffix}_assembled_view_only.3mf")
             write_3mf(pasm, meshes, plate)
-            fit = {k: to_trimesh(v) for k, v in build_fit_test(
-                info["groove_floor"], BASE_MM, info["route_top"]).items()}
-            write_3mf(os.path.join(OUT_DIR, "fit_test.3mf"), list(fit.items()), (100, 100))
-            for k, v in fit.items():
-                v.export(os.path.join(OUT_DIR, "stl", f"{k}.stl"))
-            extra = [pins, pasm, os.path.join(OUT_DIR, "fit_test.3mf")]
+            extra += [pins, pasm]
         tm.export(os.path.join(OUT_DIR, "stl", f"{name}.stl"))
     log(f"\nWrote {p3mf}{''.join(', ' + os.path.basename(e) for e in extra)} and "
-        f"{len(meshes)} STLs in {OUT_DIR}/stl/")
+        f"{len(stl_names)} STLs in {OUT_DIR}/stl/")
     # re-read what was written (this is what the slicer will see)
     import trimesh
     sc = trimesh.load(p3mf)
     re_ok = all(g.is_watertight for g in sc.geometry.values()) and len(sc.geometry) == len(map_meshes)
     for e in extra:
         re_ok &= all(g.is_watertight for g in trimesh.load(e).geometry.values())
-    for name, _ in meshes:
+    for name in stl_names:
         re_ok &= trimesh.load(os.path.join(OUT_DIR, "stl", f"{name}.stl")).is_watertight
     log(f"Re-loaded 3MF ({len(sc.geometry)} objects: {', '.join(sc.geometry)}) and STLs: "
         f"all watertight = {re_ok}")
@@ -1280,6 +1446,10 @@ def main():
     z_bottom = FIRST_LAYER_MM + (n - 2) * LAYER_MM
     z_top = FIRST_LAYER_MM + (n - 1) * LAYER_MM
     log(f"\nRoute top: {info['route_top']:.2f} mm; tallest building top: {cz:.2f} mm")
+    if TEXT_INSERTS:
+        log(f"Letter slots: {TEXT_SLOT_DEPTH_MM} mm deep (floor Z {info['text_floor']:.2f}), clearance "
+            f"{TEXT_CLEARANCE_MM} mm per side; {len(info['letters'])} letters, each "
+            f"{TEXT_SLOT_DEPTH_MM + TEXT_PROUD_MM:.1f} mm tall, standing {TEXT_PROUD_MM} mm proud.")
     if CLICK_ROUTE:
         log(f"Click-in route: groove floor Z {info['groove_floor']:.2f} mm, clearance "
             f"{INSERT_CLEARANCE_MM} mm per side; insert is {info['route_top'] - info['groove_floor']:.2f} mm "
@@ -1294,13 +1464,15 @@ def main():
 
     pv = os.path.join(OUT_DIR, "preview.png")
     title = f"{LABEL}   ({frame.tile_w:.0f} x {frame.tile_h:.0f} mm)"
+    if TEXT_INSERTS:
+        title += "   press-in letters"
     if CLICK_ROUTE:
         title += "   click-in route" + ("   (map in one filament)" if NO_AMS else "")
     elif NO_AMS:
         title += f"   NO_AMS: base filament, pause at layer {n} -> route filament"
     make_preview(pv, meshes, title, z_split=(n - 1.5) * LAYER_MM + FIRST_LAYER_MM
                  if NO_AMS and not CLICK_ROUTE else None,
-                 lift=14.0 if CLICK_ROUTE else 0.0)
+                 lift=14.0 if CLICK_ROUTE or TEXT_INSERTS else 0.0)
     log(f"Wrote {pv}   [{time.time()-t0:.0f} s]")
     with open(os.path.join(OUT_DIR, "info.json"), "w") as f:
         json.dump({"tile_mm": [frame.tile_w, frame.tile_h], "scale_mm_per_m": frame.scale,
@@ -1308,7 +1480,9 @@ def main():
                    "route_top_mm": info["route_top"], "colour_change_z_mm": cz,
                    "colour_change_layer": n,
                    "groove_floor_mm": info["groove_floor"], "insert_clearance_mm": INSERT_CLEARANCE_MM,
-                   "click_route": CLICK_ROUTE}, f, indent=2)
+                   "click_route": CLICK_ROUTE, "text_inserts": TEXT_INSERTS,
+                   "text_floor_mm": info.get("text_floor"), "text_clearance_mm": TEXT_CLEARANCE_MM,
+                   "letters": [n_ for n_, _ in info.get("letters", [])]}, f, indent=2)
     if not ok_all or total > MAX_TRIANGLES:
         sys.exit("verification failed")
 

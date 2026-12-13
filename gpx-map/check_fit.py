@@ -43,6 +43,53 @@ def section(m, z):
     return g
 
 
+def check_letters(d, info, body_tm, check):
+    """Press-in letters vs their slots in the label band."""
+    from make_map import slab
+    tfloor, c = info["text_floor_mm"], info["text_clearance_mm"]
+    let = trimesh.load(os.path.join(d, "verify", "letters_in_place.stl"))
+    flat = trimesh.load(os.path.join(d, "stl", "letters.stl"))
+    print(f"Letters  (slot floor {tfloor} mm, design clearance {c} mm/side)")
+    pieces = let.split(only_watertight=False)
+    check(let.is_watertight and flat.is_watertight, f"letters watertight ({len(pieces)} separate bodies "
+          f"for {len(info['letters'])} characters; ':' is two dots)")
+    check(abs(flat.bounds[0, 2]) < 1e-6, f"letters plate lies flat on Z=0 (min Z {flat.bounds[0, 2]:.3f})")
+    check(abs(let.bounds[0, 2] - tfloor) < 1e-3, f"letters sit on the slot floor (Z {let.bounds[0, 2]:.2f})")
+    L = to_manifold(let)
+    top = let.bounds[1, 2]
+    B = to_manifold(body_tm) ^ slab(section(L, tfloor + 0.5).buffer(2.0), -1, top + 1)
+    check((B ^ L).volume() < 0.01, f"3D overlap letters/body: {(B ^ L).volume():.4f} mm^3")
+    gmin, thin_worst, stroke_thin = 9.0, 0.0, 0.0
+    body_top = 0.0
+    for z in np.arange(tfloor + 0.05, top - 0.01, 0.1):
+        bs, ls = section(B, z), section(L, z)
+        if ls.is_empty:
+            continue
+        if not bs.is_empty:
+            body_top = z
+            near = bs.intersection(ls.buffer(c + 0.5))
+            if not near.is_empty:
+                pts = np.vstack([np.asarray(r.coords) for p in getattr(ls, "geoms", [ls])
+                                 for r in [p.exterior] + list(p.interiors)])
+                dist = shapely.distance(near, shapely.points(pts))
+                gmin = min(gmin, float(dist.min()))
+            walls = bs.intersection(ls.buffer(c + 1.0))
+            r = MIN_WALL / 2 - 0.01
+            opened = walls.buffer(-r, join_style="mitre").buffer(r, join_style="mitre")
+            thin = walls.difference(opened).intersection(ls.buffer(c + 0.6))
+            thin_worst = max(thin_worst, thin.area)
+        if z > tfloor + 0.5:                    # above the lead-in: letter strokes themselves
+            r = MIN_WALL / 2 - 0.01
+            lost = ls.difference(ls.buffer(-r).buffer(r))     # sharp tips lose tiny corners: fine;
+            for gpart in getattr(lost, "geoms", [lost]):      # a thin stroke is one larger strip
+                stroke_thin = max(stroke_thin, gpart.area)
+    check(gmin >= c - 0.03, f"gap letter<->slot wall: min {gmin:.3f} mm")
+    check(thin_worst < 0.5, f"slot walls and counters >= {MIN_WALL} mm (thin area worst slice {thin_worst:.3f} mm^2)")
+    check(stroke_thin < 0.1, f"letter strokes >= {MIN_WALL} mm (largest thin spot {stroke_thin:.3f} mm^2)")
+    print(f"  info  letters sit {body_top - tfloor + 0.05:.2f} mm deep and stand "
+          f"{top - body_top - 0.05:.2f} mm proud")
+
+
 def main(d):
     info = json.load(open(os.path.join(d, "info.json")))
     floor = info["groove_floor_mm"]
@@ -128,6 +175,9 @@ def main(d):
     check(np.percentile(depth, 5) >= 1.5, "insert sits at least 1.5 mm deep along most of the route")
     print(f"  info  insert top Z {top_ins:.2f} mm, tallest building {top_body:.2f} mm "
           f"-> route stands {top_ins - top_body:.2f} mm above the tallest building")
+    lp = os.path.join(d, "verify", "letters_in_place.stl")
+    if info.get("text_inserts") and os.path.exists(lp):
+        check_letters(d, info, body_tm, check)
     print("RESULT:", "ALL CHECKS PASSED" if ok else "PROBLEMS FOUND")
     return ok
 

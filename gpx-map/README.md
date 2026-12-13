@@ -132,6 +132,26 @@ with a 90° bend. Pick the one that pushes in with light thumb pressure, set `IN
   `<name>_route_insert.3mf`.
 - `*_assembled_view_only.3mf` shows both together. Don't print it: the insert would fuse into the groove.
 
+## Press-in letters (`--text-inserts`)
+
+```
+.venv/bin/python make_map.py --click-route --no-ams --text-inserts --out-dir out_click_single
+```
+
+The label is cut into the band as letter slots, 2 mm deep. Every character is its own press-in piece, so you can print
+each letter in any colour. The label is set in two lines to keep the strokes thick enough to print and hold: line 1 at
+7 mm cap height, line 2 at 6 mm. The band grows to 21 mm, so the tile is 180 × 153 mm. Letters are 2.6 mm tall and
+stand 0.6 mm proud when pressed in. They have 0.15 mm clearance per side (`TEXT_CLEARANCE_MM`) and a small lead-in
+step at the bottom.
+
+- `stl/letters.stl`: all letters on one plate, in reading order (row 1, then row 2).
+- `<name>_letters.3mf`: the same letters, one named object each (`L1_01_H`, `L1_02_E`, …, `L2_09_colon`). Assign a
+  filament per object in Bambu Studio, or print them in batches per colour.
+- `fit_test.3mf` adds three `R` slots (one, two and three dots = 0.10, 0.15 and 0.20 mm) and one `R` letter.
+- `check_fit.py` also checks the letters against their slots.
+
+Press each letter in flat with a fingertip. If one is loose after printing, a tiny drop of superglue in the slot fixes it.
+
 ## Terrain mode (relief + snap-in route)
 
 ```bash
