@@ -110,17 +110,27 @@ result of that one swap.
 .venv/bin/python make_map.py --click-route --out-dir out_click                   # map in AMS colours
 ```
 
-The route becomes a separate insert. A groove with a flat floor at `CITY_GROOVE_FLOOR_MM` (1.2 mm) is cut through the base
-and the water, `INSERT_CLEARANCE_MM` (0.15 mm) wider than the insert on each side. Roads, parks and buildings stay clear
-of it. The insert is 2 mm wide and 6 mm tall, with a flat bottom. When pressed in, it stands 1.2 mm above the tallest
-building.
+The route becomes a separate insert. A groove with a flat floor at `CITY_GROOVE_FLOOR_MM` (0.8 mm) is cut through the base
+and the water, `INSERT_CLEARANCE_MM` (0.20 mm, set for PETG) wider than the insert on each side. Roads, parks and
+buildings stay clear of it. Where two grooves would leave a wall thinner than 0.4 mm between them (the Lombardsbrücke and
+Kennedybrücke run side by side), they are merged into one slot. Land slivers thinner than 0.4 mm between the groove and
+the water become water. The insert is 2 mm wide and 6.4 mm tall. Its bottom 0.4 mm is 0.2 mm narrower on each side, as a
+lead-in and to allow for elephant's foot. It sits 1.6 mm deep at the water's edge and 2.6 mm deep typically, and stands
+1.2 mm above the tallest building.
+
+Check the fit of the exported parts with `.venv/bin/python check_fit.py out_click_single`. It checks that both parts are
+watertight, that there is no overlap, the gap per side, the wall thickness next to the groove and the seating depth.
+
+PETG tips: print the insert on its flat bottom at 0.12–0.16 mm layers. Use glue stick on a smooth PEI plate as a release
+layer, because PETG can bond too strongly to it. The textured PEI plate also works without glue. Print `fit_test.3mf`
+first, in the same PETG: one, two and three dots = 0.15, 0.20 and 0.25 mm per side. The grooves are at the real depth,
+with a 90° bend. Pick the one that pushes in with light thumb pressure, set `INSERT_CLEARANCE_MM` to it and rerun.
 
 - `--no-ams`: `stl/body.stl` is the whole map plus label as one body (one filament), and `stl/route_insert.stl` is the
   route. No filament-change pause is needed.
 - Without `--no-ams`: `<name>_click.3mf` holds the map parts for AMS colours, and the insert is in its own
   `<name>_route_insert.3mf`.
 - `*_assembled_view_only.3mf` shows both together. Don't print it: the insert would fuse into the groove.
-- `fit_test.3mf`: print it first to check the clearance (see the terrain section below).
 
 ## Terrain mode (relief + snap-in route)
 
@@ -140,9 +150,9 @@ insert that presses into a groove**.
 - The groove has a **flat floor** (`GROOVE_FLOOR_MM`, at least `GROOVE_MIN_DEPTH_MM` deep everywhere). The insert therefore
   has a flat bottom and prints flat on the bed with no supports. Its top follows the terrain and stands
   `INSERT_RAISE_MM` (1.2 mm) above it.
-- Fit: the groove is `INSERT_CLEARANCE_MM` (0.15 mm) wider than the insert on each side. That is a friction fit for PLA:
-  the many bends of the route hold it in. Print `fit_test.3mf` first. It has three grooves (one, two and three dots =
-  0.10, 0.15 and 0.20 mm) and one bar. If the 0.15 mm groove isn't snug, set `INSERT_CLEARANCE_MM` to the one that is, and rerun.
+- Fit: the groove is `INSERT_CLEARANCE_MM` (0.20 mm) wider than the insert on each side. The many bends of the route
+  hold it in. Print `fit_test.3mf` first. It has three grooves (one, two and three dots = 0.15, 0.20 and 0.25 mm) and one
+  L-shaped insert. If the 0.20 mm groove isn't snug, set `INSERT_CLEARANCE_MM` to the one that is, and rerun.
 - The label is engraved into the band, so the plate is a single filament.
 
 Outputs in `out_terrain/`:

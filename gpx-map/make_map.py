@@ -57,7 +57,7 @@ ROAD_MIN_MM = 0.6
 
 NO_AMS = False                # True: merge everything except route+text into one body
 CLICK_ROUTE = False           # True: route is a separate insert that clicks into a groove
-CITY_GROOVE_FLOOR_MM = 1.2    # city mode: flat floor of the route groove (insert prints on it)
+CITY_GROOVE_FLOOR_MM = 0.8    # city mode: flat floor of the route groove (insert prints on it)
 
 # --- terrain mode (--mode terrain): elevation relief + separate snap-in route insert ---------
 MODE = "city"                 # "city" (OSM buildings/roads) or "terrain" (elevation relief)
@@ -72,9 +72,10 @@ TERRAIN_WATER_DROP_MM = 0.4   # lakes/rivers sit flat, this far below their lowe
 TERRAIN_TEXT_DEPTH_MM = 0.6   # label engraved into the band (plate stays one filament)
 GROOVE_FLOOR_MM = 2.0         # flat floor of the route groove (insert prints flat on this face)
 GROOVE_MIN_DEPTH_MM = 1.2     # groove is at least this deep everywhere
-INSERT_CLEARANCE_MM = 0.15    # gap per side between insert and groove (tune with fit_test.3mf)
+INSERT_CLEARANCE_MM = 0.20    # gap per side between insert and groove (PETG; tune with fit_test.3mf)
+INSERT_LEADIN_MM = (0.2, 0.4)  # insert bottom inset 0.2 mm/side for 0.4 mm: elephant foot + lead-in
 INSERT_RAISE_MM = 1.2         # insert stands this far above the terrain surface
-FIT_TEST_CLEARANCES = (0.10, 0.15, 0.20)
+FIT_TEST_CLEARANCES = (0.15, 0.20, 0.25)
 FIRST_LAYER_MM = 0.2          # Bambu "0.12mm Fine" profile: 0.2 first layer, 0.12 after
 LAYER_MM = 0.12
 MAX_TRIANGLES = 1_500_000
@@ -402,6 +403,14 @@ def _parse_height(row):
     return h
 
 
+def groove_polygon(route_poly):
+    """Groove = insert + clearance, with slots between nearby grooves closed when the wall
+    left between them would be thinner than MIN_FEATURE_MM (e.g. parallel bridges)."""
+    g = route_poly.buffer(INSERT_CLEARANCE_MM, quad_segs=8)
+    r = MIN_FEATURE_MM / 2 + 0.01
+    return g.buffer(r, quad_segs=6).buffer(-r, quad_segs=6)
+
+
 def route_polygon(frame, route_m, width=None):
     """Route ribbon (round joins/caps) plus a start disc and, if apart, a finish bar."""
     width = width or ROUTE_W_MM
@@ -429,7 +438,7 @@ def build_layers(frame, route_m, osm):
     # route ----------------------------------------------------------------------------
     L["route"], L["route_line"] = route_polygon(frame, route_m)
     # tiny gap so parts never share faces (plus the insert clearance in click-route mode)
-    keep_out = L["route"].buffer((INSERT_CLEARANCE_MM if CLICK_ROUTE else 0.0) + 0.05)
+    keep_out = (groove_polygon(L["route"]) if CLICK_ROUTE else L["route"]).buffer(0.05)
 
     # water ------------------------------------------------------------------------------
     w = _to_utm(osm["water"])
@@ -451,6 +460,14 @@ def build_layers(frame, route_m, osm):
     land = clean(tile.difference(water))
     water = clean(tile.difference(land).intersection(map_area.buffer(-0.8)), min_area=1.0)
     L["water"] = clean(simplify_mm(water), min_area=1.0)
+    if CLICK_ROUTE:
+        # land left between the groove and the water thinner than MIN_FEATURE would print as a
+        # fragile sliver: give it to the water (the groove then opens straight into the water)
+        groove = groove_polygon(L["route"])
+        land = map_area.difference(L["water"]).difference(groove)
+        slivers = land.difference(clean(land))
+        slivers = polys_only(slivers).buffer(0.02).intersection(map_area.buffer(-0.8))
+        L["water"] = polys_only(unary_union([L["water"], slivers]).difference(groove.buffer(-0.01)))
 
     # roads ------------------------------------------------------------------------------
     rd = _to_utm(osm["roads"])
@@ -615,7 +632,7 @@ def build_solids(L, frame):
     # sideways, sink 0.05 mm into the ground) - overlapping volumes union cleanly, touching
     # ones would leave slits and non-manifold edges.
     grow, sink = (0.06, 0.05) if NO_AMS else (0.0, 0.0)
-    groove = L["route"].buffer(INSERT_CLEARANCE_MM, quad_segs=8) if CLICK_ROUTE else L["route"]
+    groove = groove_polygon(L["route"]) if CLICK_ROUTE else L["route"]
     inner = frame.map_area.buffer(-0.3).difference(groove.buffer(0.01))
 
     def g2(g):
@@ -650,7 +667,10 @@ def build_solids(L, frame):
         S["base"] = S["base"] - cut
         if "water" in S:
             S["water"] = S["water"] - cut
-        S["route_insert"] = slab(L["route"], floor, route_top)
+        inset, h_in = INSERT_LEADIN_MM
+        foot = L["route"].buffer(-inset, quad_segs=8, join_style="round")
+        S["route_insert"] = union([slab(foot, floor, floor + h_in + 0.05),
+                                   slab(L["route"], floor + h_in, route_top)])
         S["text"] = slab(L["text"], top - sink, text_top)
     else:
         S["route"] = raised(L["route"], route_top - top, fuse=False)
@@ -1030,22 +1050,30 @@ def build_terrain(frame, route_m, osm):
     return {"plate": plate, "route_insert": insert}, info
 
 
-def build_fit_test():
-    """Small block with grooves at several clearances + one nominal insert bar."""
+def build_fit_test(floor=None, top=None, insert_top=None):
+    """Block with L-shaped grooves (one per clearance) at the real groove depth, plus one
+    L-shaped insert identical in section to the real one (incl. the lead-in step)."""
+    floor = GROOVE_FLOOR_MM if floor is None else floor
+    top = 5.0 if top is None else top
+    insert_top = top + INSERT_RAISE_MM if insert_top is None else insert_top
     n = len(FIT_TEST_CLEARANCES)
-    L_, pitch = 30.0, 8.0
-    W = 10 + pitch * (n - 1) + 10
-    block = slab(box(0, 0, W, L_ + 8), 0, 5.0)
+    pitch = 9.0
+    path = LineString([(0, 0), (0, 22), (8, 22)])               # straight + 90 degree bend
+    W = 6 + pitch * (n - 1) + 14
+    block = slab(box(0, 0, W, 34), 0, top)
     marks = []
+    ins_poly = path.buffer(ROUTE_W_MM / 2, quad_segs=8, cap_style="round", join_style="round")
     for i, c in enumerate(FIT_TEST_CLEARANCES):
-        x = 10 + i * pitch
-        g = box(x - ROUTE_W_MM / 2 - c, 4, x + ROUTE_W_MM / 2 + c, 4 + L_)
-        block = block - slab(g, GROOVE_FLOOR_MM, 10)
+        x = 5 + i * pitch
+        g = affinity.translate(ins_poly.buffer(c, quad_segs=8), x, 6)
+        block = block - slab(g, floor, top + 1)
         for k in range(i + 1):                           # 1, 2, 3 dots = clearance order
-            marks.append(Point(x - (i * 1.2) / 2 + k * 1.2, 2.0).buffer(0.45, quad_segs=6))
-    block = block - slab(unary_union(marks), 5.0 - 0.6, 6)
-    bar = slab(box(0, 0, L_ - 2, ROUTE_W_MM), 0, 5.0 - GROOVE_FLOOR_MM + INSERT_RAISE_MM)
-    bar = bar.translate((0, L_ + 14, 0))
+            marks.append(Point(x - (i * 1.2) / 2 + k * 1.2, 2.5).buffer(0.45, quad_segs=6))
+    block = block - slab(unary_union(marks), top - 0.6, top + 1)
+    inset, h_in = INSERT_LEADIN_MM
+    bar = union([slab(ins_poly.buffer(-inset, quad_segs=8), 0, h_in + 0.05),
+                 slab(ins_poly, h_in, insert_top - floor)])
+    bar = bar.translate((W + 6, 6, 0))
     return {"fit_block": block, "fit_insert": bar}
 
 
@@ -1225,7 +1253,8 @@ def main():
             write_3mf(pins, [("route_insert", tm)], plate)
             pasm = os.path.join(OUT_DIR, f"{OUT_NAME}{suffix}_assembled_view_only.3mf")
             write_3mf(pasm, meshes, plate)
-            fit = {k: to_trimesh(v) for k, v in build_fit_test().items()}
+            fit = {k: to_trimesh(v) for k, v in build_fit_test(
+                info["groove_floor"], BASE_MM, info["route_top"]).items()}
             write_3mf(os.path.join(OUT_DIR, "fit_test.3mf"), list(fit.items()), (100, 100))
             for k, v in fit.items():
                 v.export(os.path.join(OUT_DIR, "stl", f"{k}.stl"))
@@ -1277,7 +1306,9 @@ def main():
         json.dump({"tile_mm": [frame.tile_w, frame.tile_h], "scale_mm_per_m": frame.scale,
                    "bbox_ll": frame.bbox_ll, "triangles": total, "watertight": bool(ok_all),
                    "route_top_mm": info["route_top"], "colour_change_z_mm": cz,
-                   "colour_change_layer": n}, f, indent=2)
+                   "colour_change_layer": n,
+                   "groove_floor_mm": info["groove_floor"], "insert_clearance_mm": INSERT_CLEARANCE_MM,
+                   "click_route": CLICK_ROUTE}, f, indent=2)
     if not ok_all or total > MAX_TRIANGLES:
         sys.exit("verification failed")
 
