@@ -1,0 +1,28 @@
+HELLA HALBMARATHON 2026 - MAP + FRAME - PRINT GUIDE
+All PETG, 0.2 mm layers (letters: 0.12-0.16), 2 walls, 15% infill, NO supports.
+Every file is already turned the right way for printing.
+
+1_map
+  map_body_BLACK.stl        black   180 x 153 mm, has the route groove and the letter slots
+  route_line_RED.stl        red     click-in route, prints flat; press it into the groove
+
+2_letters  (press into the slots in the map's label band; any colours you like)
+  all_letters.stl                    every letter on one plate
+  all_letters_one_object_each.3mf    same letters, one named object each: pick a colour per letter
+  letters_HELLA.stl / letters_21.stl / letters_dots.stl   reprints of single words and the dots
+  Tip: brim 3-5 mm, textured PEI or glue stick, a drop of superglue if one is loose.
+
+3_frame  (230 x 335 x 14 mm when assembled)
+  frame_bottom_BLACK.stl, frame_top_BLACK.stl     front face up       ~80 g black
+  mount_bottom_WHITE.stl, mount_top_WHITE.stl     FRONT FACE DOWN     ~90 g white
+  back_bottom_WHITE.stl, back_top_WHITE.stl       pins up             ~180 g (any colour, hidden)
+
+  Assembly:
+   1. Both mount halves face down on a towel, butted together.
+   2. Map face down into the big pocket (route + letters already in), Polaroid face down into the small one.
+   3. Lay both back panels on (pins down) and press all pins home.
+   4. Turn over, press the two black frame halves onto the pins round the edge.
+   5. Medal ribbon on the hook in the right-hand opening. Hang on one screw through the keyhole.
+
+4_fit_tests  (optional, ~10 min, print before the big parts if unsure)
+  fit_block + fit_insert + fit_letter: 1/2/3 dots = tighter -> looser.
