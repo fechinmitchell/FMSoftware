@@ -23,5 +23,5 @@ and the only bridges are 10 mm or shorter, over the pockets in the back.
   2. Slide the map into the frame from the top, then drop in the top cap.
   3. Slide the Polaroid in from the top of the panel.
   4. Press the peg into its hole; the medal ribbon hangs on it.
-  5. Hang the frame on two screws in the keyholes, 259 mm apart.
+  5. Hang the frame on two screws in the keyholes, 229.5 mm apart, 32 mm below the top edge.
 - `POLAROID = (88, 107)` is Polaroid i-Type/600. Set `(54, 86)` for Instax Mini and rerun.
