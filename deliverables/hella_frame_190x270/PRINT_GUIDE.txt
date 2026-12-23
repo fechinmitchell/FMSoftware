@@ -8,18 +8,18 @@ FILAMENT NEEDED (approx.)        you have
   red PLA       <1 g             1 kg     OK
   yellow PLA     ~8 g             1 kg     OK
 
-PLATES
-  1  map_body_BLACK_PETG.stl                  black PETG   (152 x 111 mm)
-  2  route_line_YELLOW_PLA.stl                yellow PLA   (clicks into the map groove)
-  3  frame_bottom_BLACK_PETG.stl              black PETG   front face up
-  4  frame_top_BLACK_PETG.stl                 black PETG   front face up
-  5  mount_bottom_WHITE+RED_PLA_ams.3mf       AMS: white + red. Prints FACE DOWN; the race name is
-                                              inlaid flush in red in the first 3 layers.
-                                              (Same thing as two STLs: mount_bottom_WHITE_PLA + mount_bottom_text_RED_PLA)
-  6  mount_top_WHITE_PLA.stl                  white PLA    face down
-  7  back_bottom_WHITE_PLA.stl + back_top_WHITE_PLA.stl   white PLA, pins up (hidden: any PLA colour works)
-  8  ribbon_toggle_YELLOW_PLA.stl            yellow PLA   (small bar for the medal ribbon)
-  The small PLA parts (route, toggle bar) can share a plate with any other PLA plate.
+PLATES - ready-made in the plates/ folder (open each .3mf in Bambu Studio, parts already arranged)
+  plates/plates.png shows all six.
+  1  plate1_BLACK_PETG_frame_bottom+map.3mf          black PETG   frame bottom with the map nested inside
+  2  plate2_BLACK_PETG_frame_top.3mf                 black PETG
+  3  plate3_WHITE+RED_PLA_mount_bottom+back_bottom   white PLA, red in the AMS for the first 3 layers (the text).
+                                                     When Bambu asks, set mount_bottom_text to red, the rest white.
+  4  plate4_WHITE_PLA_back_top.3mf                   white PLA
+  5  plate5_WHITE_PLA_mount_top.3mf                  white PLA
+  6  plate6_YELLOW_PLA_route+toggle.3mf              yellow PLA   route line + ribbon toggle bar
+  Mounts print FACE DOWN, frames face up, backs pins up - already oriented, don't rotate.
+  Black plates: PETG profile, textured PEI (or glue stick). Others: PLA profile.
+  The single-part STLs in 1_map/ and 2_frame/ are the same parts if you'd rather arrange them yourself.
 
 ASSEMBLY (everything presses / clicks together)
   1. Click the yellow route into the map.
