@@ -30,9 +30,9 @@ W, H = 190.0, 270.0
 FRAME_W = 9.0
 MAP_W, MAP_H, MAP_R, MAP_BASE = 152.0, 111.1, 8.0, 3.0
 EDGE_FEATURE_H = 0.8           # measured on out_frame190 (1.6 mm at 2 mm in on the bottom edge)
-POLAROID = (88.0, 107.0)
+POLAROID = (72.0, 86.0)       # Instax Square film (62 x 62 picture)
 POLAROID_T = 1.4
-GAP, TOP = 11.0, 10.0          # mount margins: between photo and map, above the photo
+GAP, TOP, MGAP = 12.0, 21.0, 12.0   # mount margins: photo-map, above photo (keyholes), photo-medal
 BP, MZ, FZ = B.BP, B.MZ, B.FZ  # 2.4 / 10.4 / 14.0
 BEVEL, CLR = B.BEVEL, B.CLR
 LIP_MAP, LIP_PHOTO = 1.6, 3.4
@@ -65,8 +65,12 @@ def layout():
     fy1 = map_front.bounds[3]
     pw = POLAROID[0] + 2 * CLR - 2 * D_PH
     ph_front = box(W / 2 - pw / 2, fy1 + GAP, W / 2 + pw / 2, fy1 + GAP + PH_FRONT_H)
+    fx0, fx1 = map_front.bounds[0], map_front.bounds[2]
+    ph_front = box(fx0, fy1 + GAP, fx0 + pw, fy1 + GAP + PH_FRONT_H)          # photo left, over the map
     ph_pocket = ph_front.buffer(D_PH, join_style="mitre")
-    return dict(mapo=mapo, map_pocket=map_pocket, map_front=map_front, ph_front=ph_front, ph_pocket=ph_pocket)
+    medal_front = box(fx0 + pw + MGAP, ph_front.bounds[1], fx1, ph_front.bounds[3])   # medal recess, right
+    return dict(mapo=mapo, map_pocket=map_pocket, map_front=map_front, ph_front=ph_front, ph_pocket=ph_pocket,
+                medal_front=medal_front)
 
 
 def text_block():
@@ -140,13 +144,14 @@ def build():
                  [(W - rc, y) for y in (30, 75, 125, 150, 200, 245)] + \
                  [(x, rc) for x in (W * 0.25, W * 0.75)] + [(x, H - rc) for x in (W * 0.25, W * 0.75)]
     sx = FRAME_W + (L["map_pocket"].bounds[0] - FRAME_W) / 2
-    side_x = (FRAME_W + L["ph_pocket"].bounds[0]) / 2
+    top_y = (L["ph_front"].bounds[3] + H - FRAME_W) / 2
+    web_x = (L["ph_front"].bounds[2] + L["medal_front"].bounds[0]) / 2
     bot_y = (FRAME_W + L["map_pocket"].bounds[1]) / 2
     mount_pins = [(sx, 45), (sx, 115), (W - sx, 45), (W - sx, 115),
                   (W * 0.2, bot_y), (W * 0.8, bot_y),
-                  (side_x, 160), (side_x, 240), (W - side_x, 160), (W - side_x, 240),
-                  (W / 2, (L["ph_pocket"].bounds[3] + H - FRAME_W) / 2)]
-    keys = [(side_x, 200.0), (W - side_x, 200.0)]
+                  (sx, 180), (sx, 230), (W - sx, 180), (W - sx, 230),
+                  (web_x, 185), (W / 2, top_y + 4), (W * 0.1, top_y + 4), (W * 0.9, top_y + 4)]
+    keys = [(W * 0.28, top_y - 6.0), (W * 0.72, top_y - 6.0)]
     for c in frame_pins + mount_pins:
         assert abs(c[1] - SEAM_BACK) > 4 and abs(c[1] - SEAM_FRAME) > 4, c
 
@@ -156,6 +161,7 @@ def build():
     mount = mount - B.opening_cut(L["map_front"], L["map_pocket"], BP, BP + MAP_BASE + 0.2,
                                   lambda z: 0.0 if z <= z_feat else min(z - z_feat, LIP_MAP + CLR))
     mount = mount - B.opening_cut(L["ph_front"], L["ph_pocket"], BP, BP + POLAROID_T, lambda z: LIP_PHOTO)
+    mount = mount - B.opening_cut(L["medal_front"], None, BP, BP, None)
     mount = mount - M.union([M.slab(B.hole_with_ribs(c), BP - 1, BP + B.HOLE_H) for c in mount_pins])
     for k in keys:
         mount = mount - M.slab(box(k[0] - 4.9, k[1] - 5.2, k[0] + 4.9, k[1] + 12.5), BP - 1, BP + 3.0)
@@ -183,19 +189,26 @@ def build():
         kh = Point(k).buffer(4.7, quad_segs=24).union(box(k[0] - 2.3, k[1], k[0] + 2.3, k[1] + 10))
         kh = kh.union(Point(k[0], k[1] + 10).buffer(2.3, quad_segs=12))
         back = back - M.slab(kh, -1, BP + 1)
-    back = M.union([back] + [B.pin(c, BP) for c in frame_pins + mount_pins])
+    # medal hook: peg with a 45-degree head inside the medal recess (ribbon loops over it)
+    mf_ = L["medal_front"]
+    hc = ((mf_.bounds[0] + mf_.bounds[2]) / 2, mf_.bounds[3] - 10)
+    hook = [M.slab(Point(hc).buffer(3.0, quad_segs=24), BP - 0.02, BP + 3.6)]
+    for i in range(20):
+        hook.append(M.slab(Point(hc).buffer(3.0 + (i + 1) * 0.1, quad_segs=24), BP + 3.6 + i * 0.1 - 0.001,
+                           BP + 3.7 + i * 0.1))
+    hook.append(M.slab(Point(hc).buffer(5.0, quad_segs=24), BP + 5.6 - 0.001, BP + 6.2))
+    back = M.union([back] + [B.pin(c, BP) for c in frame_pins + mount_pins] + hook)
     parts["back_bottom"] = back ^ M.slab(box(-5, -5, W + 5, SEAM_BACK - 0.1), -1, 50)
     parts["back_top"] = back ^ M.slab(box(-5, SEAM_BACK + 0.1, W + 5, H + 5), -1, 50)
 
     # ---- medal hook (yellow PLA), modelled in print orientation (profile flat on the plate) ----
-    parts["medal_peg"] = medal_peg()
     parts["shelf_foot"] = shelf_foot()
-    return parts, dict(L=L, pins=frame_pins + mount_pins, keys=keys, text=txt)
+    return parts, dict(L=L, pins=frame_pins + mount_pins, keys=keys, text=txt, hook=hc)
 
 
 MATERIAL = {"frame_bottom": ("PETG", "black"), "frame_top": ("PETG", "black"),
             "mount_bottom": ("PLA", "white"), "mount_bottom_text": ("PLA", "red"), "mount_top": ("PLA", "white"),
-            "back_bottom": ("PLA", "white"), "back_top": ("PLA", "white"), "medal_peg": ("PLA", "yellow"),
+            "back_bottom": ("PLA", "white"), "back_top": ("PLA", "white"), 
             "shelf_foot": ("PLA", "yellow")}
 
 
@@ -237,7 +250,7 @@ def main():
     # ---- fit checks ----
     body.apply_translation((X0, MAP_Y0, BP))
     ri.apply_translation((X0, MAP_Y0, BP + 0.8))
-    CLIPS = ("medal_peg", "shelf_foot")
+    CLIPS = ("shelf_foot",)
     names = [n for n in S if n not in CLIPS]
     pin_zone = M.slab(unary_union([Point(c).buffer(B.HOLE_D / 2 + 0.05, quad_segs=24) for c in g["pins"]]), -1, 30)
     bad = 0
@@ -273,11 +286,10 @@ def main():
         if tm.volume < 0:
             tm.invert()
         return tm
-    peg = put("medal_peg", lambda v: np.column_stack([W - v[:, 1], HOOK_Y0 + v[:, 2], v[:, 0]]))
     feet = [put("shelf_foot", lambda v, xc=xc: np.column_stack([xc - FOOT_W / 2 + v[:, 2], v[:, 1], v[:, 0]]))
             for xc in FOOT_X]
     fb = M.union([S[n] for n in names if not n.startswith("mount")])
-    for nm, tmc in [("medal peg", peg)] + [(f"shelf foot {i+1}", f) for i, f in enumerate(feet)]:
+    for nm, tmc in [(f"shelf foot {i+1}", f) for i, f in enumerate(feet)]:
         hv = (fb ^ to_manifold(tmc)).volume()
         print(f"  {nm}: click-bump interference {hv:.2f} mm^3 (by design 2-4 mm^3)")
         if hv > 6:
@@ -309,7 +321,7 @@ def main():
     groups = {"frame_bottom": ["frame_bottom"], "frame_top": ["frame_top"],
               "mount_bottom": ["mount_bottom", "mount_bottom_text"], "mount_top": ["mount_top"],
               "back_bottom": ["back_bottom"], "back_top": ["back_top"],
-              "medal_peg": ["medal_peg"], "shelf_foot": ["shelf_foot"]}
+              "shelf_foot": ["shelf_foot"]}
     for gname, members in groups.items():
         ms = [(m, plates[m]) for m in members]
         off = centre(ms)
@@ -326,17 +338,17 @@ def main():
                               "back_top": "#f2f0ea", "medal_peg": "#f0c419", "shelf_foot": "#f0c419", "body": "#2a2a2a",
                               "route_insert": "#f0c419", "polaroid": "#fbfbf6", "photo": "#7d9bb5",
                               "medal": "#e8b923", "ribbon": "#c8202a"})
-    asm = [(n, T[n]) for n in names] + [("medal_peg", peg)] + [("shelf_foot", f) for f in feet] + \
+    asm = [(n, T[n]) for n in names] + [("shelf_foot", f) for f in feet] + \
           [("body", body), ("route_insert", ri)]
     pc = L["ph_pocket"].buffer(-CLR, join_style="mitre")
     asm.append(("polaroid", M.to_trimesh(M.slab(pc, BP, BP + 1.0))))
     x0, y0, x1, y1 = pc.bounds
-    asm.append(("photo", M.to_trimesh(M.slab(box(x0 + 4.5, y1 - 4.5 - 79, x0 + 83.5, y1 - 4.5), BP + 1, BP + 1.05))))
-    hx, hy = W + HOOK_LEN / 2, HOOK_Y0 + HOOK_H
-    rib = unary_union([Polygon([(hx - 11, hy), (hx - 2, hy), (hx - 1, hy - 70), (hx - 6, hy - 70)]),
-                       Polygon([(hx + 2, hy), (hx + 11, hy), (hx + 6, hy - 70), (hx + 1, hy - 70)])])
-    asm.append(("ribbon", M.to_trimesh(M.slab(rib, FZ + 3, FZ + 3.6))))
-    asm.append(("medal", M.to_trimesh(M.slab(Point(hx, hy - 100).buffer(32, quad_segs=48), FZ + 3.6, FZ + 6.5))))
+    asm.append(("photo", M.to_trimesh(M.slab(box(x0 + 5, y1 - 6.5 - 62, x0 + 67, y1 - 6.5), BP + 1, BP + 1.05))))
+    hx, hy = g["hook"]
+    rib = Polygon([(hx - 9, hy + 4), (hx + 9, hy + 4), (hx + 4, hy - 8), (hx - 4, hy - 8)])
+    asm.append(("ribbon", M.to_trimesh(M.slab(rib, BP + 6.2, BP + 6.6))))
+    mr = min(L["medal_front"].bounds[2] - L["medal_front"].bounds[0], 68) / 2 - 1
+    asm.append(("medal", M.to_trimesh(M.slab(Point(hx, hy - 5 - mr).buffer(mr, quad_segs=48), BP + 2.5, BP + 6.0))))
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -344,7 +356,7 @@ def main():
     for n, t in asm:
         tt = t.copy()
         dz = {"back": 0, "mount": 55, "frame": 95}.get(n.split("_")[0], 25)
-        if n in ("medal_peg", "shelf_foot", "ribbon", "medal"):
+        if n in ("shelf_foot",):
             dz = 95
         tt.apply_translation((0, 0, dz))
         ex.append((n, tt))
@@ -357,7 +369,7 @@ def main():
         a.axis("off")
     fig.patch.set_facecolor("#e9e6df")
     fig.suptitle("190 x 270 mm  ·  black PETG frame + map  ·  white PLA mount  ·  red PLA text  ·  yellow PLA route + "
-                 "medal hook", fontsize=18, color="#333")
+                 "shelf feet  ·  medal recess beside the photo", fontsize=18, color="#333")
     fig.tight_layout(rect=(0, 0, 1, 0.95))
     fig.savefig(os.path.join(OUT, "preview.png"), facecolor=fig.get_facecolor())
     print("all OK" if ok else "PROBLEMS")

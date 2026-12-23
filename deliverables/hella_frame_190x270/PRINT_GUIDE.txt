@@ -4,9 +4,9 @@ Never mix PLA and PETG in one piece (they don't stick together) - each file is o
 
 FILAMENT NEEDED (approx.)        you have
   black PETG   ~105 g             ~200 g   OK
-  white PLA    ~195 g             1 kg     OK
+  white PLA    ~190 g             1 kg     OK
   red PLA       <1 g             1 kg     OK
-  yellow PLA    ~19 g             1 kg     OK
+  yellow PLA    ~17 g             1 kg     OK
 
 PLATES
   1  map_body_BLACK_PETG.stl                  black PETG   (152 x 111 mm)
@@ -18,19 +18,18 @@ PLATES
                                               (Same thing as two STLs: mount_bottom_WHITE_PLA + mount_bottom_text_RED_PLA)
   6  mount_top_WHITE_PLA.stl                  white PLA    face down
   7  back_bottom_WHITE_PLA.stl + back_top_WHITE_PLA.stl   white PLA, pins up (hidden: any PLA colour works)
-  8  medal_peg_YELLOW_PLA.stl                 yellow PLA   lies flat as exported
-  9  shelf_foot_YELLOW_PLA_print_x2.stl       yellow PLA   print TWO
-  The small PLA parts (route, peg, feet) can share a plate with any other PLA plate.
+  8  shelf_foot_YELLOW_PLA_print_x2.stl       yellow PLA   print TWO
+  The small PLA parts (route, feet) can share a plate with any other PLA plate.
 
 ASSEMBLY (everything presses / clicks together)
   1. Click the yellow route into the map.
   2. Both mount halves face down on a towel, butted together.
-  3. Map face down into the big pocket, Polaroid face down into the top pocket.
+  3. Map face down into the big pocket, Instax Square photo (72 x 86 mm) face down into the top-left pocket.
   4. Back panels on (pins down), press every pin home - the top panel bridges the mount seam.
   5. Turn over, press the two black frame halves onto the pins round the edge.
-  6. Medal: clip the yellow peg onto the RIGHT edge near the top (fin at the front, tip up).
-     Hang the ribbon over the fin - wrap it round once or twice so the medal sits beside the frame.
+  6. Medal: it sits in the recess beside the photo. Loop the ribbon over the white peg at the top of
+     the recess and fold the rest of the ribbon behind the medal. Fits a medal up to ~68 mm wide.
   7. Shelf: clip the two yellow feet onto the bottom edge (wedge behind) - it stands leaning back 10 deg.
-     For the wall, leave the feet off and hang it on two screws 130 mm apart, 70 mm below the top edge, through the keyholes (level them).
+     For the wall, leave the feet off and hang it on two screws 84 mm apart, 25 mm below the top edge, through the keyholes (level them).
 
 fit_test: fit_block + fit_insert check the route fit in 10 minutes if you want to be sure first.
