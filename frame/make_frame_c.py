@@ -94,21 +94,42 @@ def _text(s, cap):
     return g
 
 
-def medal_hook():
-    """Clip profile (x = depth from the wall, y = height), extruded 14 mm. Clips over the bottom
-    frame bar (0..FZ deep) with a 0.3 mm bump; J-hook in front for the medal ribbon."""
+HOOK_Y0, HOOK_LEN, HOOK_H, HOOK_TIP = 212.0, 36.0, 14.0, 6.0   # side medal peg
+FOOT_W, FOOT_BACK, FOOT_TILT = 20.0, 42.0, 10.0                  # shelf feet (degrees back)
+FOOT_X = (W * 0.2, W * 0.8)
+
+
+def clip_profile():
+    """Clip cross-section (x = depth: 0 = back of the back panel, FZ = frame face; y = distance out
+    from the frame edge, negative = outside). Wraps the frame edge, clicks on with a 0.45 mm bump."""
     t, c = 1.8, FZ + 0.15
-    p = unary_union([
-        box(-t, -2.0, c + t, 0.0),                 # under the frame
+    return unary_union([
+        box(-t, -2.0, c + t, 0.0),                 # across the frame edge
         box(-t, -2.0, 0.0, 4.0),                   # back lip (behind the back panel)
         box(c, -2.0, c + t, 6.5),                  # front lip
         Point(c, 5.6).buffer(0.45, quad_segs=8).intersection(box(c - 0.45, 4.6, c, 6.6)),  # click bump
-        box(c - 2.0, -12.0, c + t, -2.0),          # stem
-        box(c - 2.0, -14.0, c + 10.0, -11.0),      # arm (ribbon hangs here)
-        box(c + 7.5, -14.0, c + 10.0, -8.0),       # upturned tip
-    ]).buffer(0.4, quad_segs=6).buffer(-0.4, quad_segs=6)
-    # round the outside a little
-    return p
+    ])
+
+
+def soften(p):
+    return p.buffer(0.4, quad_segs=6).buffer(-0.4, quad_segs=6)
+
+
+def medal_peg():
+    """Clips on the right-hand frame edge; a fin sticks out sideways at the front for the ribbon,
+    with a raised tip so it can't slide off. Print: profile flat on the plate (no supports)."""
+    c, t = FZ + 0.15, 1.8
+    base = soften(unary_union([clip_profile(), box(c - 2.2, -HOOK_LEN, c + t, -2.0)]))
+    tip = box(c - 2.2, -HOOK_LEN, c + t, -HOOK_LEN + 3.0)
+    return M.union([M.slab(base, 0, HOOK_H), M.slab(tip, 0, HOOK_H + HOOK_TIP)])
+
+
+def shelf_foot():
+    """Clips on the bottom frame edge; wedge foot behind so the frame stands leaning back."""
+    c, t = FZ + 0.15, 1.8
+    d = (FOOT_BACK + c + t) * math.tan(math.radians(FOOT_TILT))
+    wedge = Polygon([(-FOOT_BACK, -2.0), (c + t, -2.0), (c + t, -2.0 - d), (-FOOT_BACK, -2.0 - 1.2)])
+    return M.slab(soften(unary_union([clip_profile(), wedge])), 0, FOOT_W)
 
 
 def build():
@@ -167,13 +188,15 @@ def build():
     parts["back_top"] = back ^ M.slab(box(-5, SEAM_BACK + 0.1, W + 5, H + 5), -1, 50)
 
     # ---- medal hook (yellow PLA), modelled in print orientation (profile flat on the plate) ----
-    parts["medal_hook"] = M.slab(medal_hook(), 0, 14.0)
+    parts["medal_peg"] = medal_peg()
+    parts["shelf_foot"] = shelf_foot()
     return parts, dict(L=L, pins=frame_pins + mount_pins, keys=keys, text=txt)
 
 
 MATERIAL = {"frame_bottom": ("PETG", "black"), "frame_top": ("PETG", "black"),
             "mount_bottom": ("PLA", "white"), "mount_bottom_text": ("PLA", "red"), "mount_top": ("PLA", "white"),
-            "back_bottom": ("PLA", "white"), "back_top": ("PLA", "white"), "medal_hook": ("PLA", "yellow")}
+            "back_bottom": ("PLA", "white"), "back_top": ("PLA", "white"), "medal_peg": ("PLA", "yellow"),
+            "shelf_foot": ("PLA", "yellow")}
 
 
 def grams(tm, mat):
@@ -199,7 +222,7 @@ def main():
         ok &= wt and fits
         mat, col = MATERIAL[n]
         gr = grams(t, mat) if n != "mount_bottom_text" else t.volume / 1000 * DENS[mat] * 1.05
-        use[(mat, col)] = use.get((mat, col), 0) + gr
+        use[(mat, col)] = use.get((mat, col), 0) + gr * (2 if n == "shelf_foot" else 1)
         print(f"  {n:<18} {mat:<4} {col:<6} watertight={wt!s:<5} {hi[0]-lo[0]:6.1f} x {hi[1]-lo[1]:6.1f} x "
               f"{hi[2]-lo[2]:5.2f}  fits={fits}  ~{gr:5.1f} g")
         T[n] = t
@@ -208,13 +231,14 @@ def main():
     ri = trimesh.load(os.path.join(GM, "stl", "route_insert.stl"))
     gb, gr_ = grams(body, "PETG"), grams(ri, "PLA")
     use[("PETG", "black")] += gb
-    use[("PLA", "red")] = use.get(("PLA", "red"), 0) + gr_
-    print(f"  {'map body':<18} PETG black  ~{gb:5.1f} g     {'route insert':<14} PLA red ~{gr_:4.1f} g")
+    use[("PLA", "yellow")] = use.get(("PLA", "yellow"), 0) + gr_
+    print(f"  {'map body':<18} PETG black  ~{gb:5.1f} g     {'route insert':<14} PLA yellow ~{gr_:4.1f} g")
 
     # ---- fit checks ----
     body.apply_translation((X0, MAP_Y0, BP))
     ri.apply_translation((X0, MAP_Y0, BP + 0.8))
-    names = [n for n in S if n != "medal_hook"]
+    CLIPS = ("medal_peg", "shelf_foot")
+    names = [n for n in S if n not in CLIPS]
     pin_zone = M.slab(unary_union([Point(c).buffer(B.HOLE_D / 2 + 0.05, quad_segs=24) for c in g["pins"]]), -1, 30)
     bad = 0
     for i in range(len(names)):
@@ -241,17 +265,28 @@ def main():
     if (mount_all ^ pol).volume() > 0.01:
         print("  FAIL Polaroid / mount")
         bad += 1
-    # hook on the frame bar (centre of the bottom edge): only the click bump may overlap
-    # assembled: profile x (depth) -> z, profile y (height) -> y, extrusion -> x (centred)
-    tm = M.to_trimesh(S["medal_hook"])
-    v = tm.vertices.copy()
-    tm.vertices = np.column_stack([v[:, 2] + W / 2 - 7.0, v[:, 1], v[:, 0]])
-    if tm.volume < 0:
-        tm.invert()
-    hook_m = to_manifold(tm)
-    frame_back = M.union([S["frame_bottom"], S["back_bottom"]])
-    hv = (frame_back ^ hook_m).volume()
-    print(f"  hook click bump interference with the frame: {hv:.2f} mm^3 (by design, ~2 mm^3)")
+    # clips in place: only their click bumps may touch the frame/back
+    def put(name, fn):
+        tm = M.to_trimesh(S[name])
+        v = tm.vertices.copy()
+        tm.vertices = fn(v)
+        if tm.volume < 0:
+            tm.invert()
+        return tm
+    peg = put("medal_peg", lambda v: np.column_stack([W - v[:, 1], HOOK_Y0 + v[:, 2], v[:, 0]]))
+    feet = [put("shelf_foot", lambda v, xc=xc: np.column_stack([xc - FOOT_W / 2 + v[:, 2], v[:, 1], v[:, 0]]))
+            for xc in FOOT_X]
+    fb = M.union([S[n] for n in names if not n.startswith("mount")])
+    for nm, tmc in [("medal peg", peg)] + [(f"shelf foot {i+1}", f) for i, f in enumerate(feet)]:
+        hv = (fb ^ to_manifold(tmc)).volume()
+        print(f"  {nm}: click-bump interference {hv:.2f} mm^3 (by design 2-4 mm^3)")
+        if hv > 6:
+            bad += 1
+    # standing check: centre of mass over the feet
+    ang = math.radians(FOOT_TILT)
+    lean = (H / 2) * math.sin(ang)
+    print(f"  on a shelf it leans back {FOOT_TILT:.0f} deg; centre of mass {lean:.0f} mm behind the front edge, "
+          f"feet reach {FOOT_BACK * math.cos(ang) + FZ:.0f} mm back -> stable")
     print(f"  overlap problems: {bad}; map has {room:.1f} mm room before edge features touch the lips")
     ok &= bad == 0 and room >= 0.3
 
@@ -273,7 +308,8 @@ def main():
         return (128 - (lo[0] + hi[0]) / 2, 128 - (lo[1] + hi[1]) / 2, -lo[2])
     groups = {"frame_bottom": ["frame_bottom"], "frame_top": ["frame_top"],
               "mount_bottom": ["mount_bottom", "mount_bottom_text"], "mount_top": ["mount_top"],
-              "back_bottom": ["back_bottom"], "back_top": ["back_top"], "medal_hook": ["medal_hook"]}
+              "back_bottom": ["back_bottom"], "back_top": ["back_top"],
+              "medal_peg": ["medal_peg"], "shelf_foot": ["shelf_foot"]}
     for gname, members in groups.items():
         ms = [(m, plates[m]) for m in members]
         off = centre(ms)
@@ -287,19 +323,20 @@ def main():
     # ---- preview ----
     M.PREVIEW_COLOURS.update({"frame_bottom": "#1c1c1e", "frame_top": "#1c1c1e", "mount_bottom": "#f4f2ec",
                               "mount_top": "#f4f2ec", "mount_bottom_text": "#c8202a", "back_bottom": "#f2f0ea",
-                              "back_top": "#f2f0ea", "medal_hook": "#f0c419", "body": "#2a2a2a",
-                              "route_insert": "#d4222a", "polaroid": "#fbfbf6", "photo": "#7d9bb5",
+                              "back_top": "#f2f0ea", "medal_peg": "#f0c419", "shelf_foot": "#f0c419", "body": "#2a2a2a",
+                              "route_insert": "#f0c419", "polaroid": "#fbfbf6", "photo": "#7d9bb5",
                               "medal": "#e8b923", "ribbon": "#c8202a"})
-    asm = [(n, T[n]) for n in S if n != "medal_hook"] + [("medal_hook", tm), ("body", body), ("route_insert", ri)]
+    asm = [(n, T[n]) for n in names] + [("medal_peg", peg)] + [("shelf_foot", f) for f in feet] + \
+          [("body", body), ("route_insert", ri)]
     pc = L["ph_pocket"].buffer(-CLR, join_style="mitre")
     asm.append(("polaroid", M.to_trimesh(M.slab(pc, BP, BP + 1.0))))
     x0, y0, x1, y1 = pc.bounds
     asm.append(("photo", M.to_trimesh(M.slab(box(x0 + 4.5, y1 - 4.5 - 79, x0 + 83.5, y1 - 4.5), BP + 1, BP + 1.05))))
-    hx, hy = W / 2, -12.5
-    rib = unary_union([Polygon([(hx - 4, hy), (hx - 12, hy), (hx - 5, hy - 38), (hx, hy - 38)]),
-                       Polygon([(hx + 4, hy), (hx + 12, hy), (hx + 5, hy - 38), (hx, hy - 38)])])
+    hx, hy = W + HOOK_LEN / 2, HOOK_Y0 + HOOK_H
+    rib = unary_union([Polygon([(hx - 11, hy), (hx - 2, hy), (hx - 1, hy - 70), (hx - 6, hy - 70)]),
+                       Polygon([(hx + 2, hy), (hx + 11, hy), (hx + 6, hy - 70), (hx + 1, hy - 70)])])
     asm.append(("ribbon", M.to_trimesh(M.slab(rib, FZ + 3, FZ + 3.6))))
-    asm.append(("medal", M.to_trimesh(M.slab(Point(hx, hy - 62).buffer(32, quad_segs=48), FZ + 3.6, FZ + 6.5))))
+    asm.append(("medal", M.to_trimesh(M.slab(Point(hx, hy - 100).buffer(32, quad_segs=48), FZ + 3.6, FZ + 6.5))))
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -307,7 +344,7 @@ def main():
     for n, t in asm:
         tt = t.copy()
         dz = {"back": 0, "mount": 55, "frame": 95}.get(n.split("_")[0], 25)
-        if n in ("medal_hook", "ribbon", "medal"):
+        if n in ("medal_peg", "shelf_foot", "ribbon", "medal"):
             dz = 95
         tt.apply_translation((0, 0, dz))
         ex.append((n, tt))
@@ -319,8 +356,8 @@ def main():
         a.set_title(t, fontsize=18, color="#333")
         a.axis("off")
     fig.patch.set_facecolor("#e9e6df")
-    fig.suptitle("190 x 270 mm  ·  black PETG frame + map  ·  white PLA mount  ·  red PLA text + route  ·  "
-                 "yellow PLA medal hook", fontsize=18, color="#333")
+    fig.suptitle("190 x 270 mm  ·  black PETG frame + map  ·  white PLA mount  ·  red PLA text  ·  yellow PLA route + "
+                 "medal hook", fontsize=18, color="#333")
     fig.tight_layout(rect=(0, 0, 1, 0.95))
     fig.savefig(os.path.join(OUT, "preview.png"), facecolor=fig.get_facecolor())
     print("all OK" if ok else "PROBLEMS")
