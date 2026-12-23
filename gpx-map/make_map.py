@@ -547,8 +547,10 @@ def build_layers(frame, route_m, osm):
         L["text"] = slot
         inner = slot.buffer(-c, quad_segs=6)
         L["glyphs"] = [(n, clean(inner.intersection(g.buffer(0.01)))) for n, g in glyphs]
-    else:
+    elif LABEL.strip():
         L["text"] = text_polygons(LABEL, frame)
+    else:
+        L["text"] = Polygon()
     return L
 
 
@@ -1309,6 +1311,7 @@ def write_letters(info, frame, plate):
 
 def main():
     global GPX_FILE, OUT_NAME, LABEL, NO_AMS, OUT_DIR, MODE, CLICK_ROUTE, TEXT_INSERTS, LABEL_BAND_MM
+    global TILE_LONG_MM
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--gpx", default=GPX_FILE)
     ap.add_argument("--out", default=OUT_NAME, help="output base name")
@@ -1318,6 +1321,8 @@ def main():
     ap.add_argument("--mode", choices=["city", "terrain"], default=MODE)
     ap.add_argument("--click-route", action="store_true", default=CLICK_ROUTE,
                     help="city mode: route as a separate insert that clicks into a groove")
+    ap.add_argument("--tile-long", type=float, default=TILE_LONG_MM, help="longest side of the tile (mm)")
+    ap.add_argument("--no-label", action="store_true", help="no label band (map only, e.g. for a frame)")
     ap.add_argument("--text-inserts", action="store_true", default=TEXT_INSERTS,
                     help="city mode: label as slots + separate press-in letters (any colours)")
     a = ap.parse_args()
@@ -1325,8 +1330,11 @@ def main():
     TEXT_INSERTS = a.text_inserts and a.mode == "city"
     if TEXT_INSERTS:
         LABEL_BAND_MM = TEXT_INSERT_BAND_MM
+    TILE_LONG_MM = a.tile_long
     GPX_FILE, OUT_NAME, LABEL, NO_AMS, OUT_DIR, MODE = (a.gpx, a.out, a.label, a.no_ams,
                                                        a.out_dir, a.mode)
+    if a.no_label:
+        LABEL_BAND_MM, TEXT_INSERTS, LABEL = 0.0, False, ""
 
     t0 = time.time()
     route = load_route(GPX_FILE)
